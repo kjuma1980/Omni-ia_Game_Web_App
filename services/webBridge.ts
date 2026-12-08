@@ -48,39 +48,80 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
 
     case 'check_license_status': {
       const savedKey = localStorage.getItem('omni_license_key');
-      return !!savedKey;
+      const verified = localStorage.getItem('omni_license_verified') === '1';
+      return !!(savedKey && verified && savedKey.includes('.'));
     }
 
     case 'get_license_info': {
       const savedKey = localStorage.getItem('omni_license_key') || '';
+      const verified = localStorage.getItem('omni_license_verified') === '1';
       const hwId = getWebHardwareId();
-      const isLicensed = !!savedKey;
+      const isLicensed = !!(savedKey && verified && savedKey.includes('.'));
+      let cachedCap = 'none';
+      let cachedMods: string[] = [];
+      let cachedExp = 'UNLIMITED';
+      if (isLicensed) {
+        try {
+          const meta = JSON.parse(localStorage.getItem('omni_license_meta') || '{}');
+          cachedCap = meta.capability || 'none';
+          cachedMods = Array.isArray(meta.mods) ? meta.mods : [];
+          cachedExp = meta.expires_at || 'UNLIMITED';
+        } catch {}
+      }
       return {
         is_licensed: isLicensed,
-        license_key: savedKey,
-        expiration: 'UNLIMITED',
+        license_key: isLicensed ? savedKey : '',
+        expiration: cachedExp,
         uptime_limit: 0,
         uptime_used: 0,
         hardware_id: hwId,
-        cap: 'full',
+        cap: cachedCap,
         email: localStorage.getItem('omni_user_email') || null,
-        mods: ['creador2d', 'audio', '3d', 'npc']
+        mods: cachedMods
       };
     }
 
     case 'verify_license':
     case 'save_license_key': {
-      const key = args.license_key || args.licenseKey || '';
-      if (key) {
-        localStorage.setItem('omni_license_key', key);
-        return 'Licencia guardada activada con éxito en la versión web';
+      const key = String(args.license_key || args.licenseKey || '').trim();
+      if (!key) {
+        localStorage.removeItem('omni_license_key');
+        localStorage.removeItem('omni_license_verified');
+        localStorage.removeItem('omni_license_meta');
+        return 'Licencia eliminada';
       }
-      localStorage.removeItem('omni_license_key');
-      return 'Licencia eliminada';
+      const authBase = localStorage.getItem('omni_auth_server_url') || 'https://fenixdev.cloud';
+      const userEmail = localStorage.getItem('omni_user_email') || '';
+      const res = await fetch(`${authBase.replace(/\/$/, '')}/api/licenses/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          license_key: key,
+          hwid: getWebHardwareId(),
+          email: userEmail,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.valid || !data?.license) {
+        localStorage.removeItem('omni_license_key');
+        localStorage.removeItem('omni_license_verified');
+        localStorage.removeItem('omni_license_meta');
+        throw new Error(data?.reason || data?.error || 'Licencia no válida en el servidor');
+      }
+      localStorage.setItem('omni_license_key', key);
+      localStorage.setItem('omni_license_verified', '1');
+      localStorage.setItem('omni_license_meta', JSON.stringify({
+        capability: data.license.capability || 'none',
+        mods: Array.isArray(data.license.mods) ? data.license.mods : [],
+        expires_at: data.license.expires_at || 'UNLIMITED',
+      }));
+      return 'Licencia verificada y activada con éxito en la versión web';
     }
 
     case 'delete_license': {
       localStorage.removeItem('omni_license_key');
+      localStorage.removeItem('omni_license_verified');
+      localStorage.removeItem('omni_license_meta');
       return 'Licencia eliminada';
     }
 

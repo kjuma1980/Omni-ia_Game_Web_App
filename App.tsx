@@ -1202,7 +1202,45 @@ const App: React.FC = () => {
   const handleSave = async () => {
     try {
       // Cifrado y empaquetado binario AES-256-GCM (.omni) vinculado a la cuenta y licencia del usuario SIN PREGUNTAR
-      const projectToSave = project;
+      // SEGURIDAD: sanear claves de API privadas antes de exportar proyectos portables .omni
+      const sanitizeApiSettingsForExport = (apiSettings: any) => {
+        if (!apiSettings || typeof apiSettings !== 'object') return apiSettings;
+        const cleanSection = (sec: any) => {
+          if (!sec || typeof sec !== 'object') return sec;
+          const copy = { ...sec };
+          delete copy.apiKey;
+          delete copy.apiKeys;
+          delete copy.comfyDeployApiKey;
+          delete copy.omniDeployApiKey;
+          delete copy.ttsComfyDeployApiKey;
+          delete copy.musicComfyDeployApiKey;
+          delete copy.ttsOmniDeployApiKey;
+          delete copy.musicOmniDeployApiKey;
+          return copy;
+        };
+        return {
+          ...apiSettings,
+          ollama: cleanSection(apiSettings.ollama),
+          text: cleanSection(apiSettings.text),
+          image: cleanSection(apiSettings.image),
+          video: cleanSection(apiSettings.video),
+          audio: cleanSection(apiSettings.audio),
+          npcs: cleanSection(apiSettings.npcs),
+          code: cleanSection(apiSettings.code),
+          threeD: cleanSection(apiSettings.threeD),
+          worldWorkflows: apiSettings.worldWorkflows
+            ? {
+                a: cleanSection(apiSettings.worldWorkflows.a),
+                b: cleanSection(apiSettings.worldWorkflows.b),
+                c: cleanSection(apiSettings.worldWorkflows.c),
+              }
+            : apiSettings.worldWorkflows,
+        };
+      };
+      const projectToSave = {
+        ...project,
+        apiSettings: sanitizeApiSettingsForExport(project.apiSettings),
+      };
 
       // Empaquetar todos los mundos de Creador 2D dentro del archivo unico del proyecto
       let creador2dWorlds: any[] = [];
