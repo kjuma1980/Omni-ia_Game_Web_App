@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { readStoredEmail } from '../components/AuthScreen';
+import packageJson from '../package.json';
 
 export interface UpdateManifest {
   hasUpdate: boolean;
@@ -12,7 +13,7 @@ export interface UpdateManifest {
   pubDate?: string;
 }
 
-export const CURRENT_VERSION = '0.3.3';
+export const CURRENT_VERSION: string = packageJson.version || '0.3.4';
 const PRIMARY_UPDATE_URL = 'https://fenixdev.cloud/updates.json';
 const FALLBACK_UPDATE_URL = 'https://fenixdev.cloud/api/updates/check/';
 const FALLBACK_UPDATE_URL_ALT = 'https://fenixdev.cloud/api/updates/check';
