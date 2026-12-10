@@ -10,7 +10,16 @@
  */
 
 import { saveFenixMemory, getFenixMemories } from './fenixDb';
-import { generateImage } from './aiProvider';
+// Los generadores de las siete secciones, tal cual los usan las pestañas.
+// Se importan, no se reescriben: quien decide el proveedor, inyecta el
+// workflow y aplica las opciones del usuario sigue siendo `aiProvider`.
+import {
+  generateImage,
+  generateVideo,
+  generateTTS,
+  generateAtmosphere,
+  generate3DModel,
+} from './aiProvider';
 import { ProjectData } from '../types';
 import { describeStyle } from '../constants/promptDirectives';
 import { directPosePrompt } from '../constants/poseDirectives';
@@ -329,8 +338,244 @@ export const OMNI_MCP_TOOLS: OmniMcpTool[] = [
       },
       required: ['engine', 'scriptType', 'gameplayType']
     }
+  },
+
+  // ---------------------------------------------------------------------
+  //  LAS SEIS PESTAÑAS QUE LA APLICACION YA SABIA HACER Y EL AGENTE NO
+  //  PODIA PEDIR.
+  //
+  //  Omni-IA Game genera mundos, animacion, voz, musica, SFX y 3D desde
+  //  hace tiempo: esta todo en `aiProvider`, probado y en produccion. Lo
+  //  que faltaba era exponerlo como herramientas, de modo que el agente
+  //  solo sabia crear sprites —una de ocho herramientas producia un asset
+  //  de verdad; las otras siete devolvian texto o abrian una ventana—.
+  //
+  //  Estas entradas NO reimplementan nada. Llaman a las mismas funciones
+  //  exportadas que usan las pestañas, con los mismos argumentos, de modo
+  //  que lo que el agente genera es exactamente lo que generaria el
+  //  usuario pulsando el boton.
+  // ---------------------------------------------------------------------
+
+  {
+    name: 'omni_create_world',
+    description: 'Genera un escenario, fondo o mundo de juego completo con el motor de IA activo. A diferencia de un sprite, el mundo llena el encuadre y no se recorta: usa la perspectiva del juego para componerlo bien.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'Descripción del escenario (ej. "bosque encantado al atardecer con ruinas de piedra")'
+        },
+        worldName: {
+          type: 'string',
+          description: 'Nombre identificador del mundo (ej. Bosque_Sombrio, Ciudad_Neon)'
+        },
+        style: {
+          type: 'string',
+          description: 'Estilo artístico oficial de Omni-IA Game (ej. "Pixel Art (16-bit)", "Gothic / Dark Fantasy")'
+        },
+        perspective: {
+          type: 'string',
+          description: 'Perspectiva de juego: define la composición. Cenital, lateral, isométrica, primera persona...',
+          enum: ['topdown_34', 'topdown_90', 'platformer_2d', 'platformer_parallax', 'isometric_25d', 'fps_3d', 'third_person_3d', 'isometric_3d', 'rpg', 'platformer', 'isometric', 'openworld']
+        },
+        aspect: {
+          type: 'string',
+          description: 'Proporción del lienzo (ej. "16:9", "1:1", "9:16"). Por defecto 16:9, que es lo habitual en un escenario.'
+        },
+        resolution: {
+          type: 'number',
+          description: 'Lado de referencia en píxeles (1024, 1536 o 2048). Omítelo para usar el tamaño que traiga el workflow.'
+        },
+        negativePrompt: {
+          type: 'string',
+          description: 'Prompt negativo opcional'
+        }
+      },
+      required: ['prompt']
+    }
+  },
+
+  {
+    name: 'omni_create_animation',
+    description: 'Anima un sprite o imagen existente y devuelve el vídeo resultante. Necesita una imagen de partida: es el fotograma que se pone en movimiento.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'Qué movimiento se quiere (ej. "el personaje camina hacia la derecha con la capa ondeando")'
+        },
+        initImageBase64: {
+          type: 'string',
+          description: 'Imagen de partida en base64 o data URL. OBLIGATORIA: sin ella un grafo de imagen-a-vídeo no tiene de qué partir.'
+        },
+        animationName: {
+          type: 'string',
+          description: 'Nombre identificador de la animación (ej. Caminar_Lateral)'
+        },
+        action: {
+          type: 'string',
+          description: 'Acción o ciclo (ej. "Walk Cycle", "Idle", "Attack")'
+        },
+        negativePrompt: {
+          type: 'string',
+          description: 'Prompt negativo opcional'
+        }
+      },
+      required: ['prompt', 'initImageBase64']
+    }
+  },
+
+  {
+    name: 'omni_create_voice',
+    description: 'Genera voz hablada a partir de un texto con el motor de voz activo (Edge TTS local, ComfyUI o nube) y devuelve el audio.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: {
+          type: 'string',
+          description: 'Texto a locutar. Es el diálogo o la narración, no una descripción de la voz.'
+        },
+        voice: {
+          type: 'string',
+          description: 'Voz a usar (ej. "Heroic Male", "Normal Male", "Normal Female"). Por defecto "Normal Male".'
+        },
+        lang: {
+          type: 'string',
+          description: 'Idioma de la locución',
+          enum: ['ES', 'EN']
+        },
+        enthusiasm: {
+          type: 'number',
+          description: 'Energía de la interpretación, de 0 a 100. Por defecto 50.'
+        },
+        useSpainSpanish: {
+          type: 'boolean',
+          description: 'Usar español de España en vez de latino. Solo aplica con lang ES.'
+        }
+      },
+      required: ['text']
+    }
+  },
+
+  {
+    name: 'omni_create_music',
+    description: 'Compone una pieza musical para el juego con el motor de audio activo y devuelve la pista.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'Descripción de la música (ej. "tema épico orquestal para batalla final, percusión marcial")'
+        },
+        trackName: {
+          type: 'string',
+          description: 'Nombre identificador de la pista (ej. Tema_Batalla_Final)'
+        },
+        durationSeconds: {
+          type: 'number',
+          description: 'Duración en segundos. Por defecto 60.'
+        },
+        genre: {
+          type: 'string',
+          description: 'Género musical (ej. "orquestal", "chiptune", "synthwave")'
+        },
+        isInstrumental: {
+          type: 'boolean',
+          description: 'Sin voz cantada. Por defecto true, que es lo normal en música de fondo.'
+        },
+        lyrics: {
+          type: 'string',
+          description: 'Letra, solo si isInstrumental es false'
+        }
+      },
+      required: ['prompt']
+    }
+  },
+
+  {
+    name: 'omni_create_sfx',
+    description: 'Genera un efecto de sonido con el motor de audio activo y devuelve el audio. Va por credenciales y workflow propios, distintos de los de música.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'Descripción del efecto (ej. "espada desenvainada con resonancia metálica")'
+        },
+        sfxName: {
+          type: 'string',
+          description: 'Nombre identificador del efecto (ej. Espada_Desenvainar)'
+        },
+        durationSeconds: {
+          type: 'number',
+          description: 'Duración en segundos. Por defecto 2, que es lo típico en un efecto.'
+        }
+      },
+      required: ['prompt']
+    }
+  },
+
+  {
+    name: 'omni_create_3d_model',
+    description: 'Genera un modelo 3D con el motor activo de la Suite 3D y devuelve la malla lista para importar en Unity, Godot o Unreal.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'Descripción del objeto o personaje a modelar (ej. "hacha de guerra enana con runas")'
+        },
+        modelName: {
+          type: 'string',
+          description: 'Nombre identificador del modelo (ej. Hacha_Enana)'
+        },
+        initImageBase64: {
+          type: 'string',
+          description: 'Imagen de referencia opcional en base64. Si el grafo del proveedor la admite, la malla parte de ella.'
+        },
+        negativePrompt: {
+          type: 'string',
+          description: 'Prompt negativo opcional'
+        }
+      },
+      required: ['prompt']
+    }
   }
 ];
+
+/**
+ * Nombre de asset utilizable: el agente propone texto libre y esto acaba
+ * siendo un nombre de fichero y una etiqueta en la bóveda.
+ */
+const sanitizarNombre = (crudo: string | undefined, porDefecto: string): string =>
+  (crudo || porDefecto)
+    .slice(0, 24)
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-\s]/g, '')
+    .replace(/\s+/g, '_') || porDefecto;
+
+/**
+ * Respuesta de fallo uniforme para los generadores.
+ *
+ * El motivo REAL viaja en el mensaje. Tragarse el error y devolver un
+ * "no se pudo" genérico deja al agente sin nada que decirle al usuario ni
+ * con qué decidir si reintenta de otra forma.
+ */
+const falloDeGeneracion = (
+  queCosa: string,
+  e: any,
+  datos: Record<string, any>
+): { success: boolean; result: any; message: string } => {
+  const motivo = typeof e === 'string' ? e : e?.message || String(e);
+  console.error(`[Omni MCP] Error generando ${queCosa}:`, e);
+  return {
+    success: false,
+    result: { ...datos, error: motivo },
+    message: `Error al generar ${queCosa}: ${motivo}`
+  };
+};
 
 /**
  * Despachador de ejecución de herramientas MCP dentro del ecosistema de Omni-IA Game
@@ -584,6 +829,217 @@ export const executeOmniMcpTool = async (
         },
         message: `Script de ${scriptType} para ${engine} generado con éxito.`
       };
+    }
+
+    // -------------------------------------------------------------------
+    //  Las seis pestañas restantes.
+    //
+    //  Cada caso llama a la MISMA funcion exportada que usa su pestaña, con
+    //  los mismos argumentos. No se reimplementa ni se duplica logica: si
+    //  el usuario cambia de proveedor en Ajustes, el agente cambia con el,
+    //  porque quien decide el proveedor sigue siendo `aiProvider`.
+    //
+    //  El fallo se devuelve como `success: false` con su motivo en vez de
+    //  propagarse: un error de un generador no puede tumbar la conversacion
+    //  entera, y el agente necesita LEER por que fallo para poder decirselo
+    //  al usuario o reintentar de otra forma.
+    // -------------------------------------------------------------------
+
+    case 'omni_create_world': {
+      const { prompt, worldName, style, perspective, aspect, resolution, negativePrompt } = args;
+      const officialStyle = resolveOfficialStyle(style);
+      const styleInfo = describeStyle(officialStyle);
+
+      const positivePrompt = `${prompt}, ${styleInfo.positive}, game environment background art, full scene composition filling the frame`;
+      const finalNegative = negativePrompt
+        ? `${negativePrompt}, ${styleInfo.negative}`
+        : `${styleInfo.negative}, characters, people, NPCs, close-up face, text, watermark, ui, frame, border`;
+
+      const cleanName = sanitizarNombre(worldName || prompt, 'Mundo_Fenix');
+
+      try {
+        const imageResult = await generateImage(
+          positivePrompt,
+          finalNegative,
+          context.apiSettings,
+          undefined,
+          'background',
+          undefined,
+          {
+            style: officialStyle,
+            action: 'Idle',
+            details: prompt || '',
+            gameGenre: perspective || 'rpg',
+            worldAspect: aspect || '16:9',
+            // Sin resolucion explicita NO se manda medida: manda el lienzo
+            // del workflow, igual que la opcion "La del workflow (no tocar)".
+            outputResolution: typeof resolution === 'number' ? resolution : 0,
+          }
+        );
+
+        return {
+          success: true,
+          result: {
+            worldName: cleanName,
+            prompt,
+            positivePrompt,
+            negativePrompt: finalNegative,
+            style: officialStyle,
+            perspective: perspective || 'rpg',
+            aspect: aspect || '16:9',
+            imageBase64: imageResult,
+            suggestedName: cleanName,
+            createdAt: Date.now()
+          },
+          message: `¡Escenario "${cleanName}" generado con éxito!`
+        };
+      } catch (e: any) {
+        return falloDeGeneracion('el escenario', e, { worldName: cleanName, prompt });
+      }
+    }
+
+    case 'omni_create_animation': {
+      const { prompt, initImageBase64, animationName, action, negativePrompt } = args;
+
+      if (!initImageBase64) {
+        return {
+          success: false,
+          result: null,
+          message: 'Falta la imagen de partida. La animación parte de un fotograma existente: genera o elige un sprite antes.'
+        };
+      }
+
+      const cleanName = sanitizarNombre(animationName || prompt, 'Animacion_Fenix');
+
+      try {
+        const videoUrl = await generateVideo(
+          prompt,
+          initImageBase64,
+          context.apiSettings,
+          negativePrompt,
+          action
+        );
+        return {
+          success: true,
+          result: {
+            animationName: cleanName,
+            prompt,
+            action: action || 'Idle',
+            videoUrl,
+            suggestedName: cleanName,
+            createdAt: Date.now()
+          },
+          message: `¡Animación "${cleanName}" generada con éxito!`
+        };
+      } catch (e: any) {
+        return falloDeGeneracion('la animación', e, { animationName: cleanName, prompt });
+      }
+    }
+
+    case 'omni_create_voice': {
+      const { text, voice, lang, enthusiasm, useSpainSpanish } = args;
+
+      if (!text || !String(text).trim()) {
+        return { success: false, result: null, message: 'No hay texto que locutar.' };
+      }
+
+      try {
+        const audio = await generateTTS(
+          String(text),
+          voice || 'Normal Male',
+          context.apiSettings,
+          (lang || 'ES').toUpperCase(),
+          typeof enthusiasm === 'number' ? enthusiasm : 50,
+          useSpainSpanish === true
+        );
+        return {
+          success: true,
+          result: {
+            text,
+            voice: voice || 'Normal Male',
+            lang: (lang || 'ES').toUpperCase(),
+            audioBase64: audio.data,
+            mimeType: audio.mimeType,
+            createdAt: Date.now()
+          },
+          message: `¡Voz generada con éxito (${voice || 'Normal Male'})!`
+        };
+      } catch (e: any) {
+        return falloDeGeneracion('la voz', e, { text });
+      }
+    }
+
+    case 'omni_create_music':
+    case 'omni_create_sfx': {
+      const esSfx = toolName === 'omni_create_sfx';
+      const { prompt, durationSeconds, genre, isInstrumental, lyrics } = args;
+      const nombrePedido = esSfx ? args.sfxName : args.trackName;
+      const cleanName = sanitizarNombre(nombrePedido || prompt, esSfx ? 'Efecto_Fenix' : 'Pista_Fenix');
+
+      try {
+        const audio = await generateAtmosphere(
+          prompt,
+          context.apiSettings,
+          esSfx,
+          typeof durationSeconds === 'number' ? durationSeconds : (esSfx ? 2 : 60),
+          esSfx ? undefined : {
+            genre,
+            lyrics,
+            // Por defecto instrumental: es lo normal en musica de fondo, y
+            // una letra no pedida se cuela en la mezcla.
+            isInstrumental: isInstrumental !== false,
+            title: cleanName
+          }
+        );
+
+        // `generateAtmosphere` devuelve una data URL o un Blob segun el
+        // proveedor. El agente necesita algo que pueda nombrar y guardar.
+        const audioUrl = typeof audio === 'string' ? audio : URL.createObjectURL(audio);
+
+        return {
+          success: true,
+          result: {
+            name: cleanName,
+            prompt,
+            kind: esSfx ? 'sfx' : 'musica',
+            durationSeconds: typeof durationSeconds === 'number' ? durationSeconds : (esSfx ? 2 : 60),
+            audioUrl,
+            suggestedName: cleanName,
+            createdAt: Date.now()
+          },
+          message: `¡${esSfx ? 'Efecto de sonido' : 'Pista musical'} "${cleanName}" generado con éxito!`
+        };
+      } catch (e: any) {
+        return falloDeGeneracion(esSfx ? 'el efecto de sonido' : 'la música', e, { name: cleanName, prompt });
+      }
+    }
+
+    case 'omni_create_3d_model': {
+      const { prompt, modelName, initImageBase64, negativePrompt } = args;
+      const cleanName = sanitizarNombre(modelName || prompt, 'Modelo_Fenix');
+
+      try {
+        const modelo = await generate3DModel(
+          prompt,
+          context.apiSettings,
+          initImageBase64,
+          negativePrompt
+        );
+        return {
+          success: true,
+          result: {
+            modelName: cleanName,
+            prompt,
+            modelUrl: modelo.modelUrl,
+            modelType: modelo.modelType,
+            suggestedName: cleanName,
+            createdAt: Date.now()
+          },
+          message: `¡Modelo 3D "${cleanName}" (${modelo.modelType}) generado con éxito!`
+        };
+      } catch (e: any) {
+        return falloDeGeneracion('el modelo 3D', e, { modelName: cleanName, prompt });
+      }
     }
 
     default:

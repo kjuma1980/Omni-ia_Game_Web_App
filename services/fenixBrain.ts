@@ -23,6 +23,161 @@ export interface FenixBrainResponse {
 }
 
 /**
+ * Vueltas que puede dar Fenix pidiendo herramientas en un solo turno.
+ *
+ * Cuatro da margen a la cadena realista -crear, ver que salio, derivar algo de
+ * ello, informar- sin que una cadena que no converge se quede girando a costa
+ * del creador. Con el tope alcanzado las herramientas de esa vuelta YA se han
+ * ejecutado; lo que no se hace es volver a preguntar al modelo.
+ */
+const MAX_VUELTAS_DE_HERRAMIENTAS = 4;
+
+/**
+ * Argumentos que llevan una imagen de partida.
+ *
+ * Son el punto donde el encadenado se rompia: una animacion arranca de la
+ * imagen generada un paso antes, y esa imagen son cientos de miles de
+ * caracteres en base64 que el modelo no puede arrastrar de una vuelta a otra.
+ * El bucle los rellena por el.
+ */
+const PARAMETROS_DE_IMAGEN_HEREDADA = ['initImageBase64'] as const;
+
+/** Tope de un valor suelto dentro del resumen que se le devuelve al modelo. */
+const TOPE_VALOR = 220;
+
+/**
+ * Solo un ULTIMO RECURSO por si no hay modelo elegido todavia. La lista real la
+ * pide la pantalla de Ajustes a /v1/models con la clave del usuario, porque
+ * hornear un catalogo aqui lo deja obsoleto en la siguiente tanda de modelos.
+ */
+const MODELO_ANTHROPIC_POR_DEFECTO = 'claude-sonnet-5-5';
+const MODELO_OPENAI_POR_DEFECTO = 'gpt-4o';
+
+/**
+ * Anthropic exige que los mensajes ALTERNEN user/assistant y que el primero sea
+ * de 'user'. El historial de Fenix tiene ademas roles 'system' y 'tool', que
+ * alli no existen: al convertirlos todos a 'user' pueden salir dos seguidos y la
+ * API responde 400. Se fusionan los consecutivos del mismo rol en vez de
+ * descartarlos, para no perder el resultado de una herramienta.
+ *
+ * Defensivo: el fallo de CORS esta medido, este no, que haria falta una clave real.
+ */
+const mensajesParaAnthropic = (
+  historial: FenixChatMessage[],
+): Array<{ role: 'user' | 'assistant'; content: string }> => {
+  const salida: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const m of historial) {
+    const content = (m.content || '').trim();
+    if (!content) continue;
+    const role: 'user' | 'assistant' = m.role === 'assistant' ? 'assistant' : 'user';
+    const ultimo = salida[salida.length - 1];
+    if (ultimo && ultimo.role === role) {
+      ultimo.content += `
+
+${content}`;
+      continue;
+    }
+    // La API rechaza un historial que empiece por 'assistant'.
+    if (salida.length === 0 && role === 'assistant') continue;
+    salida.push({ role, content });
+  }
+  return salida;
+};
+
+/**
+ * Saca los bloques `tool_call` de una respuesta.
+ *
+ * Un bloque ilegible se ignora en silencio, como antes: el modelo local a veces
+ * cierra mal el JSON y tumbar el turno entero por eso seria peor que seguir.
+ */
+const extraerPeticionesDeHerramienta = (
+  texto: string,
+): Array<{ tool: string; args: Record<string, any> }> => {
+  const peticiones: Array<{ tool: string; args: Record<string, any> }> = [];
+  const regex = /```tool_call\s*([\s\S]*?)\s*```/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(texto)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      if (parsed?.tool) {
+        peticiones.push({ tool: String(parsed.tool), args: parsed.args || {} });
+      }
+    } catch (e) {
+      console.warn('[FenixBrain] No se pudo parsear bloque de tool_call:', e);
+    }
+  }
+
+  return peticiones;
+};
+
+/** Busca una imagen utilizable en el resultado de una herramienta. */
+const extraerImagenDelResultado = (resultado: any): string | undefined => {
+  const r = resultado?.result ?? resultado;
+  if (!r || typeof r !== 'object') return undefined;
+
+  for (const clave of ['imageBase64', 'image', 'imageUrl', 'dataUrl', 'spriteBase64']) {
+    const valor = r[clave];
+    if (typeof valor === 'string' && valor.length > 512) return valor;
+  }
+
+  return undefined;
+};
+
+/**
+ * Convierte el resultado de una herramienta en algo que se le pueda devolver.
+ *
+ * NO se le manda el objeto entero. Un sprite trae su PNG en base64 -cientos de
+ * miles de caracteres- y devolverselo reventaria la ventana de contexto de
+ * cualquier modelo local, que es justo el caso de uso que se quiere sostener.
+ * Se le dice QUE paso y SI hay un fichero, no el fichero.
+ */
+const resumirResultadoParaElModelo = (herramienta: string, resultado: any): string => {
+  const ok = resultado?.success !== false;
+  const lineas: string[] = [`[${herramienta}] ${ok ? 'CORRECTO' : 'HA FALLADO'}`];
+
+  if (resultado?.message) lineas.push(`Mensaje: ${String(resultado.message).slice(0, 600)}`);
+
+  const r = resultado?.result;
+  if (r && typeof r === 'object') {
+    for (const [clave, valor] of Object.entries(r)) {
+      if (valor === undefined || valor === null || valor === '') continue;
+
+      if (typeof valor === 'string') {
+        // Un valor larguisimo es un fichero incrustado: se anuncia, no se copia.
+        if (valor.length > 2048) {
+          lineas.push(`- ${clave}: [contenido binario de ${valor.length} caracteres, ya disponible en el chat]`);
+        } else {
+          lineas.push(`- ${clave}: ${valor.slice(0, TOPE_VALOR)}${valor.length > TOPE_VALOR ? '…' : ''}`);
+        }
+        continue;
+      }
+
+      if (typeof valor === 'number' || typeof valor === 'boolean') {
+        lineas.push(`- ${clave}: ${valor}`);
+        continue;
+      }
+
+      if (Array.isArray(valor)) {
+        lineas.push(`- ${clave}: lista de ${valor.length} elemento(s)`);
+        continue;
+      }
+
+      lineas.push(`- ${clave}: ${Object.keys(valor as object).join(', ') || '(objeto)'}`);
+    }
+  }
+
+  if (extraerImagenDelResultado(resultado)) {
+    lineas.push(
+      'NOTA: la imagen ya se le ha mostrado al creador en el chat, y la tienes disponible ' +
+        'para la siguiente herramienta sin necesidad de copiarla.',
+    );
+  }
+
+  return lineas.join('\n');
+};
+
+/**
  * Extrae la emoción asignada en el texto y limpia el contenido visible
  */
 export const parseEmotionFromContent = (text: string): { cleaned: string; emotion: FenixEmotion } => {
@@ -179,6 +334,16 @@ Para invocar cualquiera de estas herramientas, incluye al final de tu respuesta 
 {"tool": "nombre_herramienta", "args": { ... }}
 \`\`\`
 
+VERÁS EL RESULTADO DE CADA HERRAMIENTA (MUY IMPORTANTE):
+Cuando pidas una herramienta, el sistema de Omni-IA Game te responderá con lo que de verdad ocurrió y tendrás otro turno para seguir. Dispones de hasta ${MAX_VUELTAS_DE_HERRAMIENTAS} turnos de herramientas por mensaje del creador.
+- NUNCA anuncies un asset como terminado antes de ver su resultado. Pide la herramienta, espera a que el sistema te informe, y entonces cuéntale al creador cómo salió.
+- Si una herramienta dice HA FALLADO, lee el motivo, explícaselo al creador con tus palabras y dile exactamente qué hacer para arreglarlo (por ejemplo, cargar un Workflow JSON en Ajustes). Jamás digas que algo se creó cuando falló.
+- Si salió CORRECTO y el trabajo necesita más pasos, pide la siguiente herramienta en ese mismo turno.
+- Cuando ya no haga falta ninguna herramienta más, responde al creador sin incluir ningún bloque tool_call. Eso cierra el turno.
+
+ENCADENAR TRABAJOS (CÓMO USAR UNA IMAGEN QUE ACABAS DE GENERAR):
+Las imágenes son ficheros enormes y no puedes copiarlas en los argumentos. No lo intentes. Si una herramienta necesita una imagen de partida ('initImageBase64') y esa imagen la generaste en un paso anterior de este mismo turno, deja el argumento fuera o pon simplemente "la imagen anterior": el sistema la sustituye por la real automáticamente. Así puedes, por ejemplo, crear un sprite y animarlo a continuación sin pedirle nada al creador.
+
 INDICADOR DE EXPRESIONES EMOCIONALES:
 Al principio de cada respuesta, incluye SIEMPRE una etiqueta de emoción entre corchetes para que tu avatar anime su rostro y gestos:
 [EMOTION: happy] - Para saludos cordiales, explicaciones amables y motivación.
@@ -197,42 +362,60 @@ Responde siempre en español con tono profesional, cercano, motivador y directo 
 };
 
 /**
- * Ejecutor principal de inferencia del Agente Fénix
+ * Una sola llamada al proveedor de inferencia configurado.
+ *
+ * Estaba escrita dentro de `generateFenixResponse`, que solo podia llamarla una
+ * vez. El bucle de herramientas necesita llamarla varias veces -una por vuelta,
+ * con los resultados de la vuelta anterior dentro del historial-, asi que el
+ * `switch` sale aqui SIN REESCRIBIRSE: funciona contra siete proveedores y es lo
+ * ultimo que conviene tocar. Lo unico que cambia es de donde salen los mensajes,
+ * que ahora los pone quien llama.
  */
-export const generateFenixResponse = async (
-  messages: FenixChatMessage[],
+const llamarAlProveedor = async (
+  historial: FenixChatMessage[],
+  systemPrompt: string,
   config: FenixAgentConfig,
-  context: {
-    projectName?: string;
-    projectId?: string;
-    assetCount?: number;
-    currentTab?: string;
-    apiSettings?: any;
-    assetState?: any;
-    animationState?: any;
-  }
-): Promise<FenixBrainResponse> => {
-  const systemPrompt = await buildSystemPrompt(config, context);
-
+): Promise<string> => {
   // Formatear historial para API OpenAI-compatible
   const formattedMessages = [
     { role: 'system', content: systemPrompt },
-    ...messages.slice(-10).map(m => ({
+    ...historial.map(m => ({
       role: m.role === 'assistant' ? 'assistant' : m.role === 'tool' ? 'assistant' : 'user',
       content: m.content
     }))
   ];
 
   let rawResponse = '';
-  let providerUsed = config.provider;
 
   try {
     switch (config.provider) {
+      /**
+       * Ollama y cualquier otro servidor que hable la API de OpenAI en local.
+       *
+       * Comparten rama porque el protocolo es el mismo; lo unico que cambia es de
+       * donde salen la direccion y el modelo. Asi Strata -que publica
+       * http://127.0.0.1:8080/v1- funciona sin codigo propio, y manana vLLM o LM
+       * Studio tampoco necesitaran ninguno.
+       */
+      case 'local-openai':
       case 'hyperqwen-ollama': {
-        const rawBase = (config.ollamaBaseUrl || 'http://127.0.0.1:11434').trim().replace(/\/$/, '');
+        const esOpenAiLocal = config.provider === 'local-openai';
+        const rawBase = (esOpenAiLocal
+          ? config.localOpenAiBaseUrl || 'http://127.0.0.1:8080/v1'
+          : config.ollamaBaseUrl || 'http://127.0.0.1:11434'
+        ).trim().replace(/\/$/, '');
         const cleanBase = rawBase.replace('//localhost:', '//127.0.0.1:');
-        const url = `${cleanBase}/v1/chat/completions`;
-        const chosenModel = (config.ollamaModel || 'qwen2.5-coder:7b').trim();
+        /**
+         * Strata documenta su base CON el `/v1` incluido. Anadirlo a ciegas daba
+         * `/v1/v1/chat/completions` y un 404 que no dice nada. Mismo criterio que
+         * ya usa la pantalla de Ajustes para los modelos de nube.
+         */
+        const url = cleanBase.endsWith('/v1')
+          ? `${cleanBase}/chat/completions`
+          : `${cleanBase}/v1/chat/completions`;
+        const chosenModel = (
+          esOpenAiLocal ? config.localOpenAiModel || '' : config.ollamaModel || 'qwen2.5-coder:7b'
+        ).trim();
         const data = await enviarJsonLocal(url, {
           model: chosenModel,
           messages: formattedMessages,
@@ -267,29 +450,79 @@ export const generateFenixResponse = async (
       }
 
       case 'anthropic': {
+        /**
+         * La direccion ya no esta atada a api.anthropic.com. Strata y otros
+         * servidores locales publican la MISMA API en /v1/messages, asi que
+         * esta tarjeta sirve igual contra el equipo, y alli no hay clave que
+         * poner porque no autentica a nadie.
+         */
+        const baseCruda = (config.anthropicBaseUrl || 'https://api.anthropic.com')
+          .trim()
+          .replace(/\/$/, '');
+        const base = baseCruda.replace('//localhost:', '//127.0.0.1:');
+        const url = base.endsWith('/v1/messages')
+          ? base
+          : base.endsWith('/v1')
+            ? `${base}/messages`
+            : `${base}/v1/messages`;
+        /** Solo 127.0.0.1 por http: un servidor ajeno no deja de pedir clave. */
+        const esLocal = /^http:\/\/(127\.0\.0\.1|\[::1\])(:|\/|$)/.test(base);
+
         const apiKey = config.apiKeys?.anthropic;
-        if (!apiKey) throw new Error('No se ha configurado la clave API de Anthropic.');
-        const res = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'content-type': 'application/json',
-            'dangerously-allow-browser': 'true'
-          },
-          body: JSON.stringify({
-            model: 'claude-3-5-sonnet-20241022',
-            max_tokens: 2048,
-            system: systemPrompt,
-            messages: messages.slice(-10).map(m => ({
-              role: m.role === 'assistant' ? 'assistant' : 'user',
-              content: m.content
-            }))
-          })
-        });
-        if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
-        const data = await res.json();
-        rawResponse = data.content?.[0]?.text || '';
+        if (!apiKey && !esLocal) {
+          throw new Error('No se ha configurado la clave API de Anthropic.');
+        }
+
+        const cuerpoAnthropic = {
+          /**
+           * El modelo por defecto es el de Anthropic y no significa nada en un
+           * servidor local, que sirve el suyo: alli se manda lo que se escriba,
+           * o nada.
+           */
+          model: config.anthropicModel || (esLocal ? '' : MODELO_ANTHROPIC_POR_DEFECTO),
+          max_tokens: 2048,
+          system: systemPrompt,
+          messages: mensajesParaAnthropic(historial),
+        };
+        const cabecerasAnthropic: Record<string, string> = {
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+            /**
+             * El NOMBRE EXACTO importa. Sin esta cabecera la respuesta llega sin
+             * 'access-control-allow-origin' y el navegador la descarta antes de
+             * que este codigo la vea, asi que no se ve un error de API sino un
+             * fallo de red sin explicacion. Medido contra api.anthropic.com el
+             * 09/12/2026: con ella el 401 trae 'access-control-allow-origin: *',
+             * sin ella la respuesta no la trae. 'dangerously-allow-browser', que
+             * es lo que habia aqui, no existe en esa API.
+             */
+          'anthropic-dangerous-direct-browser-access': 'true',
+        };
+        if (apiKey) cabecerasAnthropic['x-api-key'] = apiKey;
+
+        let datosAnthropic: any;
+        if (esLocal) {
+          /**
+           * En la app empaquetada la interfaz corre en https://tauri.localhost y
+           * un fetch https -> http es contenido mixto que el motor bloquea sin
+           * avisar. Ese fallo exacto ya dejo las listas de Ollama vacias solo en
+           * el instalador, asi que lo local va por proxy_request como el resto.
+           */
+          datosAnthropic = await enviarJsonLocal(url, cuerpoAnthropic, cabecerasAnthropic);
+        } else {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: cabecerasAnthropic,
+            body: JSON.stringify(cuerpoAnthropic),
+          });
+          if (!res.ok) {
+            // Un '400' a secas no dice nada; el cuerpo trae el motivo exacto.
+            const detalle = await res.text().catch(() => '');
+            throw new Error(`Anthropic HTTP ${res.status}${detalle ? `: ${detalle.slice(0, 300)}` : ''}`);
+          }
+          datosAnthropic = await res.json();
+        }
+        rawResponse = datosAnthropic.content?.[0]?.text || '';
         break;
       }
 
@@ -303,14 +536,17 @@ export const generateFenixResponse = async (
             'Authorization': `Bearer ${apiKey}`
           },
           body: JSON.stringify({
-            model: 'gpt-4o',
+            model: config.openaiModel || MODELO_OPENAI_POR_DEFECTO,
             messages: formattedMessages,
             temperature: 0.7,
             presence_penalty: 0.5,
             frequency_penalty: 0.5
           })
         });
-        if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
+        if (!res.ok) {
+          const detalle = await res.text().catch(() => '');
+          throw new Error(`OpenAI HTTP ${res.status}${detalle ? `: ${detalle.slice(0, 300)}` : ''}`);
+        }
         const data = await res.json();
         rawResponse = data.choices?.[0]?.message?.content || '';
         break;
@@ -383,7 +619,7 @@ export const generateFenixResponse = async (
         if (!invokeFn) {
           throw new Error('Puente local de agentes no disponible en este entorno.');
         }
-        const historialTexto = messages
+        const historialTexto = historial
           .slice(-8)
           .map((m) => `${m.role === 'assistant' ? 'Fénix' : 'Usuario'}: ${m.content}`)
           .join('\n\n');
@@ -408,7 +644,7 @@ export const generateFenixResponse = async (
         if (!apiKey) throw new Error('No se ha configurado la clave API de Gemini.');
         const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
         const contents = [
-          ...messages.slice(-8).map(m => ({
+          ...historial.slice(-8).map(m => ({
             role: m.role === 'assistant' ? 'model' : 'user',
             parts: [{ text: m.content }]
           }))
@@ -433,34 +669,149 @@ export const generateFenixResponse = async (
     rawResponse = `[EMOTION: sad] Disculpa, ocurrió una dificultad conectando con el motor de IA (${config.provider}): ${error.message || 'Error de conexión'}. Verifica en la configuración que el servicio o clave API esté activo.`;
   }
 
-  // 1. Parsear Emoción
-  const { cleaned, emotion } = parseEmotionFromContent(rawResponse);
+  return rawResponse;
+};
 
-  // 2. Detectar y ejecutar posibles llamadas a herramientas MCP
+/**
+ * Ejecutor principal de inferencia del Agente Fénix
+ */
+export const generateFenixResponse = async (
+  messages: FenixChatMessage[],
+  config: FenixAgentConfig,
+  context: {
+    projectName?: string;
+    projectId?: string;
+    assetCount?: number;
+    currentTab?: string;
+    apiSettings?: any;
+    assetState?: any;
+    animationState?: any;
+  }
+): Promise<FenixBrainResponse> => {
+  const systemPrompt = await buildSystemPrompt(config, context);
+
+  const providerUsed = config.provider;
+
+  /**
+   * BUCLE DE HERRAMIENTAS.
+   *
+   * Antes esto era un paso unico: el modelo escribia sus bloques `tool_call`,
+   * se ejecutaban, y la funcion devolvia. EL MODELO NUNCA VEIA EL RESULTADO.
+   * Por eso Fenix no podia encadenar -una animacion necesita la imagen que
+   * acaba de generar-, ni enterarse de un fallo: ante un "falta el Workflow
+   * JSON" anunciaba el sprite igualmente, porque para el la herramienta era
+   * un mensaje al vacio.
+   *
+   * Ahora cada vuelta le devuelve lo que paso y le deja decidir. Si no pide
+   * herramientas, se sale en la primera vuelta y el recorrido es identico al
+   * de antes, linea por linea.
+   */
   const toolCalls: Array<{ id: string; name: string; args: Record<string, any>; result?: any }> = [];
-  let finalContent = cleaned;
+  const textosVisibles: string[] = [];
 
-  const toolCallRegex = /```tool_call\s*([\s\S]*?)\s*```/g;
-  let match;
-  while ((match = toolCallRegex.exec(cleaned)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1]);
-      if (parsed.tool && parsed.args) {
-        const toolResult = await executeOmniMcpTool(parsed.tool, parsed.args, context);
-        toolCalls.push({
-          id: `call_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          name: parsed.tool,
-          args: parsed.args,
-          result: toolResult
-        });
-      }
-    } catch (e) {
-      console.warn('[FenixBrain] No se pudo parsear bloque de tool_call:', e);
+  let historial: FenixChatMessage[] = messages.slice(-10);
+  let emotion: FenixEmotion = 'happy';
+  let ultimaImagen: string | undefined;
+
+  for (let vuelta = 1; vuelta <= MAX_VUELTAS_DE_HERRAMIENTAS; vuelta++) {
+    const rawResponse = await llamarAlProveedor(historial, systemPrompt, config);
+
+    const parseado = parseEmotionFromContent(rawResponse);
+    // La emocion del avatar es la de la ULTIMA vuelta: es el estado actual de
+    // Fenix, no el que tenia antes de saber como habia salido la cosa.
+    emotion = parseado.emotion;
+
+    const peticiones = extraerPeticionesDeHerramienta(parseado.cleaned);
+
+    const visible = parseado.cleaned.replace(/```tool_call\s*[\s\S]*?\s*```/g, '').trim();
+    // Se descarta un texto repetido: con el historial creciendo, algunos
+    // modelos reescriben su mensaje anterior casi igual y el usuario lo veria
+    // dos veces.
+    if (visible && !textosVisibles.includes(visible)) {
+      textosVisibles.push(visible);
     }
+
+    if (peticiones.length === 0) break;
+
+    const resumenes: string[] = [];
+
+    for (const peticion of peticiones) {
+      const args = { ...peticion.args };
+
+      // ENCADENADO. Una animacion parte de una imagen, y esa imagen son cientos
+      // de miles de caracteres en base64: el modelo no puede copiarla de una
+      // vuelta a la siguiente. Asi que la pone el bucle, que si la tiene.
+      if (ultimaImagen) {
+        for (const p of PARAMETROS_DE_IMAGEN_HEREDADA) {
+          const valor = args[p];
+          // Solo se rellena si el modelo no puso nada o puso un texto corto a
+          // modo de referencia ("la imagen anterior", "ULTIMA_IMAGEN"). Una
+          // imagen de verdad pasa de 512 caracteres con mucho, asi que ese
+          // umbral no puede pisar una que el modelo si traiga.
+          const vacio = valor === undefined || valor === null || valor === '';
+          const esReferencia = typeof valor === 'string' && valor.length > 0 && valor.length < 512;
+          if (vacio || esReferencia) {
+            args[p] = ultimaImagen;
+          }
+        }
+      }
+
+      let resultado: any;
+      try {
+        resultado = await executeOmniMcpTool(peticion.tool, args, context);
+      } catch (e: any) {
+        // El motivo REAL vuelve al modelo. Un fallo mudo le haria anunciar un
+        // asset que no existe, que es justo lo que se esta corrigiendo.
+        resultado = {
+          success: false,
+          result: null,
+          message: `Error ejecutando ${peticion.tool}: ${e?.message || String(e)}`,
+        };
+      }
+
+      toolCalls.push({
+        id: `call_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        name: peticion.tool,
+        args: peticion.args,
+        result: resultado,
+      });
+
+      const imagen = extraerImagenDelResultado(resultado);
+      if (imagen) ultimaImagen = imagen;
+
+      resumenes.push(resumirResultadoParaElModelo(peticion.tool, resultado));
+    }
+
+    // En la ultima vuelta las herramientas YA se ejecutaron: lo que no se hace
+    // es volver a preguntar al modelo, para que una cadena que no converge no
+    // se quede dando vueltas a costa del usuario.
+    if (vuelta === MAX_VUELTAS_DE_HERRAMIENTAS) {
+      console.warn(
+        `[FenixBrain] Tope de ${MAX_VUELTAS_DE_HERRAMIENTAS} vueltas alcanzado; se entrega lo conseguido.`,
+      );
+      break;
+    }
+
+    historial = [
+      ...historial,
+      { id: `loop_a_${vuelta}`, role: 'assistant', content: rawResponse, timestamp: Date.now() },
+      {
+        id: `loop_r_${vuelta}`,
+        role: 'user',
+        content:
+          'RESULTADO REAL DE LAS HERRAMIENTAS QUE ACABAS DE PEDIR (esto no lo escribe el creador, ' +
+          'es el sistema de Omni-IA Game informandote):\n\n' +
+          resumenes.join('\n\n') +
+          '\n\nActua segun lo que de verdad ha pasado. Si algo fallo, explicaselo al creador con ' +
+          'palabras suyas y di que hacer; no anuncies un asset que no se creo. Si salio bien y ' +
+          'faltan pasos, pide la siguiente herramienta. Si ya esta todo, responde al creador sin ' +
+          'pedir mas herramientas.',
+        timestamp: Date.now(),
+      },
+    ];
   }
 
-  // Limpiar bloques raw de tool_call del texto que se muestra en pantalla
-  finalContent = finalContent.replace(/```tool_call\s*[\s\S]*?\s*```/g, '').trim();
+  let finalContent = textosVisibles.join('\n\n').trim();
 
   // 3. Soporte Modo Multi-Agente Simultáneo (Co-Piloto Dúo)
   let secondaryContent: string | undefined = undefined;
@@ -472,23 +823,45 @@ Tu colega acaba de responder lo siguiente al usuario:
 
 Tu labor es complementar brevemente con una perspectiva técnica, código complementario o validación de sintaxis para el motor ${config.preferredEngine.toUpperCase()}. Mantén tu respuesta concisa y accionable.`;
 
-      if (config.secondaryProvider === 'openai' && config.apiKeys?.openai) {
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${config.apiKeys.openai}` },
-          body: JSON.stringify({
-            model: 'gpt-4o',
-            messages: [{ role: 'system', content: secPrompt }, { role: 'user', content: messages[messages.length - 1]?.content || 'Continúa' }],
-            max_tokens: 1024
-          })
-        });
-        if (res.ok) {
-          const d = await res.json();
-          secondaryContent = d.choices?.[0]?.message?.content;
-        }
-      }
-    } catch (secErr) {
+      /**
+       * Se reutiliza `llamarAlProveedor` cambiandole UNICAMENTE el proveedor.
+       *
+       * Antes aqui habia un `fetch` a OpenAI y nada mas, mientras la pantalla de
+       * Ajustes dejaba elegir cinco: gemini, anthropic, openai, openrouter y
+       * nvidia. Con cualquiera de los otros cuatro este `if` no entraba, no se
+       * lanzaba ningun error y el usuario no veia nada -el fallo peor, porque no
+       * da ninguna pista-. Copiar el `fetch` cinco veces habria sido mantener
+       * dos listas de proveedores; pasando por el `switch` que ya existe, el que
+       * se anada manana funciona de copiloto sin tocar esto.
+       */
+      const copilotoConfig: FenixAgentConfig = {
+        ...config,
+        provider: config.secondaryProvider as FenixAgentConfig['provider'],
+      };
+
+      // Solo el ultimo mensaje, como hacia antes: el copiloto comenta, no
+      // conversa, y no debe pedir herramientas.
+      const crudo = await llamarAlProveedor(
+        [{
+          id: 'copiloto_1',
+          role: 'user',
+          content: messages[messages.length - 1]?.content || 'Continúa',
+          timestamp: Date.now(),
+        }],
+        secPrompt,
+        copilotoConfig,
+      );
+
+      const limpio = parseEmotionFromContent(crudo).cleaned
+        .replace(/```tool_call\s*[\s\S]*?\s*```/g, '')
+        .trim();
+      secondaryContent = limpio || undefined;
+    } catch (secErr: any) {
+      // Se DICE que fallo en vez de callar: antes el usuario activaba el
+      // copiloto, no aparecia nada y no habia forma de saber por que.
+      const motivo = secErr?.message || String(secErr);
       console.warn('[FenixBrain] Error en respuesta de co-piloto secundario:', secErr);
+      secondaryContent = `_(El co-piloto (${config.secondaryProvider}) no pudo responder: ${motivo})_`;
     }
   }
 

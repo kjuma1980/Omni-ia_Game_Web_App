@@ -983,6 +983,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newFenixOllamaModel, setNewFenixOllamaModel] = useState('');
   const [pullingFenixOllamaModel, setPullingFenixOllamaModel] = useState(false);
 
+  // Modelos de nube para Fenix, pedidos a la cuenta del usuario.
+  const [fenixCloudModels, setFenixCloudModels] = useState<Record<string, string[]>>({});
+  const [loadingFenixCloudModels, setLoadingFenixCloudModels] = useState(false);
+  const [fenixCloudModelError, setFenixCloudModelError] = useState<string | null>(null);
+
   // Estados para servidores locales
   const [edgeTtsStatus, setEdgeTtsStatus] = useState<boolean>(false);
   const [vibevoiceStatus, setVibevoiceStatus] = useState<boolean>(false);
@@ -2298,10 +2303,30 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       setFenixOllamaModels(names);
       if (names.length > 0 && (!fenixConfig.ollamaModel || !names.includes(fenixConfig.ollamaModel))) {
         // Seleccionar automáticamente el modelo HyperQwen preferido si está disponible
-        const qwenCandidate = names.find((n: string) => n.toLowerCase().startsWith('hyperqwen'))
-          || names.find((n: string) => n.toLowerCase().includes('qwen'))
+        /**
+         * Antes se prefería un modelo llamado "hyperqwen". Eran dos problemas en
+         * una línea: hornear un nombre concreto, y que ese modelo -Qwen3.8-27B,
+         * 27.300 millones de parámetros- ocupa la GPU entera y tarda minutos por
+         * respuesta, medido en este proyecto.
+         *
+         * Ahora se sugiere por TAMAÑO, no por nombre: el más pequeño que pase de
+         * unos 2,5 GB, porque la idea es dejar la tarjeta libre para generar
+         * imagen, vídeo y música, y por debajo de ese tamaño un modelo rara vez
+         * sigue bien instrucciones con herramientas. Los de embeddings se
+         * descartan: no conversan, devolverían un error.
+         *
+         * Es solo la sugerencia inicial. Manda siempre el desplegable.
+         */
+        const conversables = data.filter((m: any) => !/embed/i.test(String(m?.name || '')));
+        const porTamano = (conversables.length ? conversables : data)
+          .slice()
+          .sort((a: any, b: any) => (a?.size || 0) - (b?.size || 0));
+        const MINIMO_UTIL = 2.5 * 1024 * 1024 * 1024;
+        const sugerido =
+          porTamano.find((m: any) => (m?.size || 0) >= MINIMO_UTIL)?.name
+          || porTamano[0]?.name
           || names[0];
-        updateFenixConfigField({ ollamaModel: qwenCandidate });
+        updateFenixConfigField({ ollamaModel: sugerido });
       }
       if (names.length === 0) {
         setFenixOllamaError(`Ollama responde en ${baseUrl} pero no tiene ningún modelo descargado.`);
@@ -2358,6 +2383,60 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       setCloudModelError(e.message || 'Error desconocido');
     } finally {
       setLoadingCloudModels(false);
+    }
+  };
+
+  /**
+   * Lista los modelos que la CUENTA del usuario tiene disponibles.
+   *
+   * Va por `proxy_request`, como el resto de esta pantalla: en la aplicacion
+   * empaquetada el origen es https://tauri.localhost, y pasar por el proxy
+   * nativo evita a la vez el contenido mixto y la politica CORS del proveedor.
+   *
+   * Se PIDE la lista en vez de hornear un catalogo porque un catalogo fijo
+   * envejece: el resto de modulos de la aplicacion todavia ofrece modelos de
+   * hace dos generaciones, y Fenix tenia uno solo escrito a fuego.
+   */
+  const fetchFenixCloudModels = async (provider: string, apiKey: string) => {
+    if (!apiKey) {
+      setFenixCloudModelError('Pega primero tu API Key.');
+      return;
+    }
+    setLoadingFenixCloudModels(true);
+    setFenixCloudModelError(null);
+    try {
+      let url = '';
+      let headers: Record<string, string> = {};
+
+      if (provider === 'anthropic') {
+        url = 'https://api.anthropic.com/v1/models?limit=100';
+        headers = { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
+      } else if (provider === 'openai') {
+        url = 'https://api.openai.com/v1/models';
+        headers = { Authorization: `Bearer ${apiKey}` };
+      } else {
+        throw new Error(`${provider} no permite consultar sus modelos.`);
+      }
+
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      if (!invokeFn) throw new Error('Esto solo funciona en la aplicacion, no en el navegador.');
+
+      const respuesta = await invokeFn('proxy_request', { url, method: 'GET', headers });
+      const datos = JSON.parse(respuesta);
+      if (datos?.error) throw new Error(datos.error.message || 'El proveedor rechazo la clave.');
+
+      // Las dos APIs devuelven { data: [{ id }] }.
+      const ids: string[] = Array.isArray(datos?.data)
+        ? datos.data.map((m: any) => m?.id).filter((x: any) => typeof x === 'string')
+        : [];
+      if (ids.length === 0) throw new Error('La cuenta no devolvio ningun modelo.');
+
+      ids.sort();
+      setFenixCloudModels((prev) => ({ ...prev, [provider]: ids }));
+    } catch (e: any) {
+      setFenixCloudModelError(e?.message || String(e));
+    } finally {
+      setLoadingFenixCloudModels(false);
     }
   };
 
@@ -6535,13 +6614,14 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     { id: 'claude-cli', label: 'Claude (Login Suscripción)', icon: '🔐', desc: 'Sesión Claude Pro/Max sin API Key' },
                     { id: 'codex-cli', label: 'ChatGPT / Codex (Login)', icon: '🔐', desc: 'Sesión ChatGPT Plus/Pro sin API Key' },
                     { id: 'antigravity-cli', label: 'Antigravity (IDE / MCP)', icon: '🚀', desc: 'Sesión Antigravity y puente MCP' },
-                    { id: 'hyperqwen-ollama', label: 'HyperQwen (Ollama)', icon: '🚀', desc: 'Inferencia local (CPU o GPU)' },
-                    { id: 'hyperqwen-llama', label: 'HyperQwen (llama.cpp)', icon: '⚡', desc: 'GGUF nativo en GPU / CPU' },
+                    { id: 'hyperqwen-ollama', label: 'Ollama (local)', icon: '🦙', desc: 'El modelo que elijas, en este equipo' },
+                    { id: 'hyperqwen-llama', label: 'llama-server (GGUF)', icon: '⚡', desc: 'Un .gguf nativo en GPU o CPU' },
+                    { id: 'local-openai', label: 'Strata u otro servidor local', icon: '🧱', desc: 'Cualquiera que hable la API de OpenAI' },
                     { id: 'openrouter', label: 'OpenRouter API', icon: '🔀', desc: 'Multi-modelo (Qwen, Llama, DeepSeek)' },
                     { id: 'nvidia', label: 'NVIDIA NIM API', icon: '🟩', desc: 'Llama 3.2, Qwen y Nemotron' },
                     { id: 'gemini', label: 'Google Gemini', icon: '🌐', desc: 'Modelos Flash & Pro Cloud' },
-                    { id: 'anthropic', label: 'Anthropic Claude', icon: '🧠', desc: 'Claude 3.5 Sonnet' },
-                    { id: 'openai', label: 'OpenAI GPT-4o', icon: '💡', desc: 'GPT-4o & Codex' }
+                    { id: 'anthropic', label: 'Anthropic Claude', icon: '🧠', desc: 'El modelo lo eliges abajo' },
+                    { id: 'openai', label: 'OpenAI', icon: '💡', desc: 'El modelo lo eliges abajo' }
                   ].map((p) => (
                     <button
                       key={p.id}
@@ -6574,7 +6654,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                           🔐 Login Auth por Suscripción (Sin API Key)
                         </p>
                         <p className="text-[10px] text-slate-400">
-                          Usa directamente tu sesión OAuth activa en este equipo (requiere puente local 127.0.0.1:4315 en Web).
+                          Usa directamente tu sesión OAuth activa en este equipo sin consumir créditos de API.
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -6608,7 +6688,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-slate-200 text-[11px]">{item.title}</span>
                               <span className={`text-[10px] font-bold ${item.data?.logged_in ? 'text-emerald-400' : 'text-amber-400'}`}>
-                                {item.data?.logged_in ? '✅ Conectado' : item.data?.installed ? '⚠️ Sin sesión' : '❌ No detectado'}
+                                {item.data?.logged_in ? '✅ Conectado' : item.data?.installed ? '⚠️ Sin sesión' : '❌ No instalado'}
                               </span>
                             </div>
                             {item.data?.account_label && (
@@ -6632,6 +6712,32 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {fenixConfig.provider === 'claude-cli' && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Modelo Claude (opcional, vacío = por defecto de tu cuenta)</label>
+                        <input
+                          type="text"
+                          value={fenixConfig.claudeCliModel || ''}
+                          onChange={(e) => updateFenixConfigField({ claudeCliModel: e.target.value })}
+                          placeholder="sonnet / opus / claude-sonnet-4-6"
+                          className="w-full bg-slate-900 border border-slate-700 px-3 py-1.5 rounded text-slate-200"
+                        />
+                      </div>
+                    )}
+
+                    {fenixConfig.provider === 'codex-cli' && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Modelo Codex / ChatGPT (opcional, vacío = por defecto de tu cuenta)</label>
+                        <input
+                          type="text"
+                          value={fenixConfig.codexCliModel || ''}
+                          onChange={(e) => updateFenixConfigField({ codexCliModel: e.target.value })}
+                          placeholder="gpt-5.4 / o4-mini"
+                          className="w-full bg-slate-900 border border-slate-700 px-3 py-1.5 rounded text-slate-200"
+                        />
                       </div>
                     )}
 
@@ -6778,6 +6884,43 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
+                {fenixConfig.provider === 'local-openai' && (
+                  <div className="space-y-3 p-4 bg-slate-950/80 rounded-xl border border-emerald-500/40 text-xs">
+                    <p className="text-[11px] text-emerald-300 font-bold">
+                      Servidor que habla la API de OpenAI en este equipo
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      Vale para Strata, vLLM, LM Studio o cualquier otro. No gasta ninguna
+                      clave de API: el modelo corre aquí.
+                    </p>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">Dirección base:</label>
+                      <input
+                        value={fenixConfig.localOpenAiBaseUrl || ''}
+                        onChange={(e) => updateFenixConfigField({ localOpenAiBaseUrl: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
+                        placeholder="http://127.0.0.1:8080/v1"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Strata publica <span className="font-mono">http://127.0.0.1:8080/v1</span>. Da igual
+                        si la escribes con <span className="font-mono">/v1</span> o sin él.
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">Modelo:</label>
+                      <input
+                        value={fenixConfig.localOpenAiModel || ''}
+                        onChange={(e) => updateFenixConfigField({ localOpenAiModel: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
+                        placeholder="vacío = el que el servidor tenga cargado"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Si el servidor sirve un solo modelo, déjalo vacío.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {fenixConfig.provider === 'hyperqwen-llama' && (
                   <div className="space-y-4 p-4 bg-slate-950/80 rounded-xl border border-amber-500/40 text-xs">
                     {/* ESTADO DE LLAMA-SERVER Y CONTROLES */}
@@ -6899,6 +7042,19 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {fenixConfig.provider === 'anthropic' && (
                   <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800 text-xs">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">Direccion de la API:</label>
+                    <input
+                      value={fenixConfig.anthropicBaseUrl || ''}
+                      onChange={(e) => updateFenixConfigField({ anthropicBaseUrl: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
+                      placeholder="https://api.anthropic.com (por defecto)"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1 mb-3">
+                      Vacio = Anthropic. Un servidor tuyo que publique la misma API vale
+                      igual: Strata la sirve en
+                      <span className="font-mono"> http://127.0.0.1:8080/v1/messages</span>.
+                      Contra 127.0.0.1 <strong className="text-emerald-400">no hace falta clave</strong>.
+                    </p>
                     <label className="block text-[11px] font-bold text-slate-300 mb-1">API Key de Anthropic Claude:</label>
                     <input
                       type="password"
@@ -6910,6 +7066,44 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
                       placeholder="sk-ant-..."
                     />
+                    <label className="block text-[11px] font-bold text-slate-300 mt-3 mb-1">Modelo de Claude:</label>
+                    <div className="flex gap-2">
+                      <input
+                        list="fenix-modelos-anthropic"
+                        value={fenixConfig.anthropicModel || ''}
+                        onChange={(e) => updateFenixConfigField((prev) => ({
+                          ...prev,
+                          anthropicModel: e.target.value
+                        }))}
+                        className="flex-1 bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
+                        placeholder="claude-sonnet-5-5 (por defecto)"
+                      />
+                      <datalist id="fenix-modelos-anthropic">
+                        {(fenixCloudModels.anthropic || []).map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                      <button
+                        type="button"
+                        onClick={() => fetchFenixCloudModels('anthropic', fenixConfig.apiKeys?.anthropic || '')}
+                        disabled={loadingFenixCloudModels}
+                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold disabled:opacity-50"
+                      >
+                        {loadingFenixCloudModels ? '...' : 'Recargar'}
+                      </button>
+                    </div>
+                    {(fenixCloudModels.anthropic || []).length > 0 && (
+                      <p className="text-[10px] text-emerald-400 mt-1">
+                        {fenixCloudModels.anthropic.length} modelo(s) disponibles en tu cuenta.
+                      </p>
+                    )}
+                    {fenixCloudModelError && (
+                      <p className="text-[10px] text-rose-400 mt-1">{fenixCloudModelError}</p>
+                    )}
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Vacio = se usa el modelo por defecto. &quot;Recargar&quot; pide la lista a tu
+                      cuenta, asi no hay un catalogo fijo que envejezca.
+                    </p>
                   </div>
                 )}
 
@@ -6926,6 +7120,44 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
                       placeholder="sk-proj-..."
                     />
+                    <label className="block text-[11px] font-bold text-slate-300 mt-3 mb-1">Modelo de OpenAI:</label>
+                    <div className="flex gap-2">
+                      <input
+                        list="fenix-modelos-openai"
+                        value={fenixConfig.openaiModel || ''}
+                        onChange={(e) => updateFenixConfigField((prev) => ({
+                          ...prev,
+                          openaiModel: e.target.value
+                        }))}
+                        className="flex-1 bg-slate-900 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 font-mono"
+                        placeholder="gpt-4o (por defecto)"
+                      />
+                      <datalist id="fenix-modelos-openai">
+                        {(fenixCloudModels.openai || []).map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                      <button
+                        type="button"
+                        onClick={() => fetchFenixCloudModels('openai', fenixConfig.apiKeys?.openai || '')}
+                        disabled={loadingFenixCloudModels}
+                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold disabled:opacity-50"
+                      >
+                        {loadingFenixCloudModels ? '...' : 'Recargar'}
+                      </button>
+                    </div>
+                    {(fenixCloudModels.openai || []).length > 0 && (
+                      <p className="text-[10px] text-emerald-400 mt-1">
+                        {fenixCloudModels.openai.length} modelo(s) disponibles en tu cuenta.
+                      </p>
+                    )}
+                    {fenixCloudModelError && (
+                      <p className="text-[10px] text-rose-400 mt-1">{fenixCloudModelError}</p>
+                    )}
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Vacio = se usa el modelo por defecto. &quot;Recargar&quot; pide la lista a tu
+                      cuenta, asi no hay un catalogo fijo que envejezca.
+                    </p>
                   </div>
                 )}
 

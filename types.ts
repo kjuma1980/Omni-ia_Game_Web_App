@@ -587,7 +587,10 @@ export interface FenixAgentConfig {
   userExperience: 'beginner' | 'intermediate' | 'advanced';
   preferredEngine: 'godot' | 'unity' | 'unreal' | 'phaser' | 'web' | 'custom';
   favoriteGenres: string[];
-  provider: 'hyperqwen-ollama' | 'hyperqwen-llama' | 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia' | 'claude-cli' | 'codex-cli' | 'antigravity-cli';
+  // Los identificadores 'hyperqwen-*' se conservan a proposito: estan GUARDADOS
+  // en las configuraciones de los usuarios y renombrarlos dejaria sus ajustes
+  // apuntando a un proveedor inexistente. Lo que cambio es la etiqueta visible.
+  provider: 'hyperqwen-ollama' | 'hyperqwen-llama' | 'local-openai' | 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia' | 'claude-cli' | 'codex-cli' | 'antigravity-cli';
   wizardMode?: boolean; // Modo Paso a Paso interactivo (1 pregunta a la vez) vs Modo Rápido directo
   multiAgentEnabled: boolean;
   secondaryProvider: 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia' | 'claude-cli' | 'codex-cli' | 'antigravity-cli' | 'none';
@@ -595,10 +598,26 @@ export interface FenixAgentConfig {
   ollamaModel: string;
   llamaServerGgufPath: string;
   llamaServerPort: number;
-  claudeCliModel?: string;
-  codexCliModel?: string;
   openrouterModel?: string;
   nvidiaModel?: string;
+  // Opcionales a proposito: sin valor, fenixBrain cae a su modelo por defecto,
+  // asi que las configuraciones ya guardadas siguen funcionando igual.
+  anthropicModel?: string;
+  /**
+   * Donde vive la API de Anthropic. Vacio = api.anthropic.com.
+   * Strata y otros servidores locales publican /v1/messages, asi que con
+   * esto la tarjeta de Claude sirve tambien contra el equipo, sin clave.
+   */
+  anthropicBaseUrl?: string;
+  claudeCliModel?: string;
+  codexCliModel?: string;
+  openaiModel?: string;
+  // Cualquier servidor que hable la API de OpenAI en esta maquina: Strata,
+  // vLLM, LM Studio, text-generation-webui... No se reutilizan los campos de
+  // Ollama porque cambiar de proveedor pisaria los del anterior, que es un
+  // fallo que este proyecto ya tuvo con las credenciales de OmniDeploy.
+  localOpenAiBaseUrl?: string;
+  localOpenAiModel?: string;
   apiKeys: {
     gemini?: string;
     anthropic?: string;
@@ -638,6 +657,8 @@ export const DEFAULT_FENIX_CONFIG: FenixAgentConfig = {
   multiAgentEnabled: false,
   secondaryProvider: 'none',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
+  // El puerto que documenta Strata. No choca con llama-server, que usa 8088.
+  localOpenAiBaseUrl: 'http://127.0.0.1:8080/v1',
   ollamaModel: 'qwen2.5-coder:7b',
   llamaServerGgufPath: '',
   llamaServerPort: 8088,
