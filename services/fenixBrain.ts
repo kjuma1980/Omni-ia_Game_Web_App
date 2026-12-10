@@ -376,6 +376,32 @@ export const generateFenixResponse = async (
         break;
       }
 
+      case 'claude-cli':
+      case 'codex-cli':
+      case 'antigravity-cli': {
+        const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+        if (!invokeFn) {
+          throw new Error('Puente local de agentes no disponible en este entorno.');
+        }
+        const historialTexto = messages
+          .slice(-8)
+          .map((m) => `${m.role === 'assistant' ? 'Fénix' : 'Usuario'}: ${m.content}`)
+          .join('\n\n');
+        const cliModel =
+          config.provider === 'claude-cli'
+            ? config.claudeCliModel || ''
+            : config.provider === 'codex-cli'
+              ? config.codexCliModel || ''
+              : '';
+        rawResponse = await invokeFn('run_agent_cli_prompt', {
+          provider: config.provider,
+          systemPrompt,
+          prompt: historialTexto || 'Hola',
+          model: cliModel || null,
+        });
+        break;
+      }
+
       case 'gemini':
       default: {
         const apiKey = config.apiKeys?.gemini;

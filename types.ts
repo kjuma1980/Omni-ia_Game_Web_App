@@ -587,14 +587,16 @@ export interface FenixAgentConfig {
   userExperience: 'beginner' | 'intermediate' | 'advanced';
   preferredEngine: 'godot' | 'unity' | 'unreal' | 'phaser' | 'web' | 'custom';
   favoriteGenres: string[];
-  provider: 'hyperqwen-ollama' | 'hyperqwen-llama' | 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia';
+  provider: 'hyperqwen-ollama' | 'hyperqwen-llama' | 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia' | 'claude-cli' | 'codex-cli' | 'antigravity-cli';
   wizardMode?: boolean; // Modo Paso a Paso interactivo (1 pregunta a la vez) vs Modo Rápido directo
   multiAgentEnabled: boolean;
-  secondaryProvider: 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia' | 'none';
+  secondaryProvider: 'gemini' | 'anthropic' | 'openai' | 'openrouter' | 'nvidia' | 'claude-cli' | 'codex-cli' | 'antigravity-cli' | 'none';
   ollamaBaseUrl: string;
   ollamaModel: string;
   llamaServerGgufPath: string;
   llamaServerPort: number;
+  claudeCliModel?: string;
+  codexCliModel?: string;
   openrouterModel?: string;
   nvidiaModel?: string;
   apiKeys: {

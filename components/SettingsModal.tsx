@@ -731,6 +731,56 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
   const [npcOllamaCloudMode, setNpcOllamaCloudMode] = useState<boolean>(!!(settings.ollama?.apiKey && (settings.npcs?.provider === 'ollama' || settings.npcs?.provider === 'lm-studio')));
+  const [agentAuthStatus, setAgentAuthStatus] = useState<any>(null);
+  const [checkingAgentAuth, setCheckingAgentAuth] = useState(false);
+  const [mcpConnecting, setMcpConnecting] = useState(false);
+  const [mcpConnectMessage, setMcpConnectMessage] = useState('');
+
+  const refreshAgentAuthStatus = async () => {
+    setCheckingAgentAuth(true);
+    try {
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      if (invokeFn) {
+        const res = await invokeFn('detect_agent_auth_status');
+        setAgentAuthStatus(res);
+      }
+    } catch (e: any) {
+      console.warn('[AgentAuth] Error detectando sesiones:', e);
+    } finally {
+      setCheckingAgentAuth(false);
+    }
+  };
+
+  const handleLoginAgentCli = async (prov: string) => {
+    setMcpConnectMessage('');
+    try {
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      if (invokeFn) {
+        const msg = await invokeFn('login_agent_cli', { provider: prov });
+        setMcpConnectMessage(String(msg));
+        setTimeout(() => refreshAgentAuthStatus(), 3000);
+      }
+    } catch (e: any) {
+      setMcpConnectMessage(`Error: ${e?.message || String(e)}`);
+    }
+  };
+
+  const handleConnectAgentMcp = async () => {
+    setMcpConnecting(true);
+    setMcpConnectMessage('');
+    try {
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      if (invokeFn) {
+        const msg = await invokeFn('connect_agent_mcp');
+        setMcpConnectMessage(String(msg));
+        await refreshAgentAuthStatus();
+      }
+    } catch (e: any) {
+      setMcpConnectMessage(`Error conectando MCP: ${e?.message || String(e)}`);
+    } finally {
+      setMcpConnecting(false);
+    }
+  };
   const [npcModels, setNpcModels] = useState<string[]>([]);
   const [npcModelsError, setNpcModelsError] = useState('');
   const [loadingNpcModels, setLoadingNpcModels] = useState(false);
@@ -6482,6 +6532,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* SELECTOR DE PROVEEDOR PRINCIPAL */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                   {[
+                    { id: 'claude-cli', label: 'Claude (Login Suscripción)', icon: '🔐', desc: 'Sesión Claude Pro/Max sin API Key' },
+                    { id: 'codex-cli', label: 'ChatGPT / Codex (Login)', icon: '🔐', desc: 'Sesión ChatGPT Plus/Pro sin API Key' },
+                    { id: 'antigravity-cli', label: 'Antigravity (IDE / MCP)', icon: '🚀', desc: 'Sesión Antigravity y puente MCP' },
                     { id: 'hyperqwen-ollama', label: 'HyperQwen (Ollama)', icon: '🚀', desc: 'Inferencia local (CPU o GPU)' },
                     { id: 'hyperqwen-llama', label: 'HyperQwen (llama.cpp)', icon: '⚡', desc: 'GGUF nativo en GPU / CPU' },
                     { id: 'openrouter', label: 'OpenRouter API', icon: '🔀', desc: 'Multi-modelo (Qwen, Llama, DeepSeek)' },
@@ -6492,7 +6545,12 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   ].map((p) => (
                     <button
                       key={p.id}
-                      onClick={() => updateFenixConfigField({ provider: p.id as any })}
+                      onClick={() => {
+                        updateFenixConfigField({ provider: p.id as any });
+                        if (['claude-cli', 'codex-cli', 'antigravity-cli'].includes(p.id) && !agentAuthStatus) {
+                          refreshAgentAuthStatus();
+                        }
+                      }}
                       className={`p-3 rounded-xl border text-left transition-all ${
                         fenixConfig.provider === p.id
                           ? 'bg-amber-950/40 border-amber-500 text-amber-300 shadow-[0_0_15px_rgba(245,158,11,0.2)]'
@@ -6508,6 +6566,83 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {/* PARÁMETROS SEGÚN PROVEEDOR */}
+                {['claude-cli', 'codex-cli', 'antigravity-cli'].includes(fenixConfig.provider) && (
+                  <div className="space-y-4 p-4 bg-slate-950/80 rounded-xl border border-emerald-500/40 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-bold text-emerald-300">
+                          🔐 Login Auth por Suscripción (Sin API Key)
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          Usa directamente tu sesión OAuth activa en este equipo (requiere puente local 127.0.0.1:4315 en Web).
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={refreshAgentAuthStatus}
+                          disabled={checkingAgentAuth}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-bold"
+                        >
+                          {checkingAgentAuth ? 'Comprobando...' : '🔄 Comprobar estado'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleConnectAgentMcp}
+                          disabled={mcpConnecting}
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-bold"
+                        >
+                          {mcpConnecting ? 'Conectando...' : '🔌 Conectar MCP (1-clic)'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {agentAuthStatus && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {[
+                          { key: 'claude', title: 'Claude Code', prov: 'claude-cli', data: agentAuthStatus.claude },
+                          { key: 'codex', title: 'ChatGPT / Codex', prov: 'codex-cli', data: agentAuthStatus.codex },
+                          { key: 'antigravity', title: 'Antigravity', prov: 'antigravity-cli', data: agentAuthStatus.antigravity },
+                        ].map((item) => (
+                          <div key={item.key} className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-slate-200 text-[11px]">{item.title}</span>
+                              <span className={`text-[10px] font-bold ${item.data?.logged_in ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                {item.data?.logged_in ? '✅ Conectado' : item.data?.installed ? '⚠️ Sin sesión' : '❌ No detectado'}
+                              </span>
+                            </div>
+                            {item.data?.account_label && (
+                              <p className="text-[10px] text-slate-400 truncate" title={item.data.account_label}>
+                                {item.data.account_label}
+                              </p>
+                            )}
+                            <div className="flex items-center justify-between pt-1">
+                              <span className={`text-[9px] ${item.data?.mcp_connected ? 'text-cyan-400' : 'text-slate-500'}`}>
+                                {item.data?.mcp_connected ? 'MCP: Conectado' : 'MCP: Pendiente'}
+                              </span>
+                              {item.prov !== 'antigravity-cli' && !item.data?.logged_in && item.data?.installed && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleLoginAgentCli(item.prov)}
+                                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[9px] font-bold"
+                                >
+                                  Iniciar sesión
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {mcpConnectMessage && (
+                      <p className="text-[10px] text-cyan-300 bg-cyan-950/40 border border-cyan-500/30 rounded p-2">
+                        {mcpConnectMessage}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {fenixConfig.provider === 'hyperqwen-ollama' && (
                   <div className="space-y-4 p-4 bg-slate-950/80 rounded-xl border border-amber-500/40 text-xs">
                     {/* URL de Ollama */}
@@ -6964,6 +7099,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                           onChange={(e) => updateFenixConfigField({ secondaryProvider: e.target.value as any })}
                           className="w-full bg-slate-900 border border-purple-900/50 px-3 py-2 rounded-lg text-slate-200"
                         >
+                          <option value="claude-cli">🔐 Claude (Login Suscripción)</option>
+                          <option value="codex-cli">🔐 ChatGPT / Codex (Login Suscripción)</option>
+                          <option value="antigravity-cli">🚀 Antigravity (IDE / CLI)</option>
                           <option value="openrouter">OpenRouter API</option>
                           <option value="nvidia">NVIDIA NIM</option>
                           <option value="openai">OpenAI (GPT-4o / Codex)</option>

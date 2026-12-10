@@ -722,6 +722,9 @@ export const FenixAgentWindow: React.FC<FenixAgentWindowProps> = ({
                 className="text-[9px] font-mono px-1.5 py-0.5 bg-slate-900 text-amber-300 rounded border border-amber-500/40 outline-none cursor-pointer hover:border-amber-400 focus:ring-1 focus:ring-amber-500 truncate max-w-[130px]"
                 title="Cambiar motor de IA de Fénix"
               >
+                <option value="claude-cli">🔐 Claude OAuth</option>
+                <option value="codex-cli">🔐 ChatGPT OAuth</option>
+                <option value="antigravity-cli">🚀 Antigravity</option>
                 <option value="hyperqwen-ollama">🦙 Ollama: {config.ollamaModel ? config.ollamaModel.split(':')[0] : 'hyperqwen'}</option>
                 <option value="hyperqwen-llama">⚙️ llama-server (GGUF)</option>
                 <option value="gemini">✨ Gemini</option>

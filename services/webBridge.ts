@@ -408,6 +408,53 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
     case 'list_gguf_models':
       return [];
 
+    case 'detect_agent_auth_status': {
+      try {
+        const res = await fetch('http://127.0.0.1:4315/agent/status');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+      } catch {
+        return {
+          claude: { installed: false, executable: '', logged_in: false, account_label: 'Requiere puente local (127.0.0.1:4315)', mcp_connected: false },
+          codex: { installed: false, executable: '', logged_in: false, account_label: 'Requiere puente local (127.0.0.1:4315)', mcp_connected: false },
+          antigravity: { installed: false, executable: '', logged_in: false, account_label: 'Requiere puente local (127.0.0.1:4315)', mcp_connected: false },
+        };
+      }
+    }
+
+    case 'run_agent_cli_prompt': {
+      const res = await fetch('http://127.0.0.1:4315/agent/prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args || {}),
+      }).catch(() => null);
+      if (!res) {
+        throw new Error('Para usar tu suscripción Claude/ChatGPT desde la App Web, ejecuta el puente local (CONECTAR_AGENTES_MCP / omni-mcp-bridge.mjs) en tu PC.');
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Error en puente local HTTP ${res.status}`);
+      }
+      return data.text || '';
+    }
+
+    case 'login_agent_cli': {
+      const res = await fetch('http://127.0.0.1:4315/agent/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args || {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error iniciando login');
+      return data.message;
+    }
+
+    case 'connect_agent_mcp': {
+      const res = await fetch('http://127.0.0.1:4315/agent/connect-mcp', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      return data?.message || 'MCP actualizado';
+    }
+
     case 'check_llama_server_status':
       return false;
 
