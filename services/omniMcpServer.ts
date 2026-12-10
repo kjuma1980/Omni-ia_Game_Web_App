@@ -542,6 +542,27 @@ export const OMNI_MCP_TOOLS: OmniMcpTool[] = [
       },
       required: ['prompt']
     }
+  },
+  {
+    name: 'omni_check_services',
+    description: 'Comprueba si los motores locales (ComfyUI y Ollama) están encendidos y listos para recibir trabajos.',
+    inputSchema: {
+      type: 'object',
+      properties: {}
+    }
+  },
+  {
+    name: 'omni_start_comfyui',
+    description: 'Inicia ComfyUI local automáticamente usando la ruta configurada en Ajustes y espera hasta que esté listo para generar imágenes, mundos, animaciones o 3D.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        waitForReady: {
+          type: 'boolean',
+          description: 'Si es true (por defecto), espera hasta 60 segundos a que ComfyUI responda antes de devolver el resultado.'
+        }
+      }
+    }
   }
 ];
 
@@ -595,6 +616,56 @@ export const executeOmniMcpTool = async (
   console.log(`[Omni MCP] ⚙️ Ejecutando herramienta "${toolName}" con argumentos:`, args);
 
   switch (toolName) {
+    case 'omni_check_services': {
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      const comfyUrl = (context.apiSettings?.image?.baseUrl || 'http://127.0.0.1:8188').replace(/\/$/, '');
+      const ollamaUrl = (context.apiSettings?.ollama?.baseUrl || 'http://127.0.0.1:11434').replace(/\/$/, '');
+      if (!invokeFn) {
+        return { success: false, result: null, message: 'Puente nativo no disponible.' };
+      }
+      const comfyOnline = await invokeFn('check_service_status', { url: `${comfyUrl}/system_stats` }).catch(() => false);
+      const ollamaOnline = await invokeFn('check_service_status', { url: `${ollamaUrl}/api/tags` }).catch(() => false);
+      return {
+        success: true,
+        result: { comfyui: { online: !!comfyOnline, url: comfyUrl }, ollama: { online: !!ollamaOnline, url: ollamaUrl } },
+        message: `ComfyUI (${comfyUrl}): ${comfyOnline ? 'EN LÍNEA' : 'APAGADO'} | Ollama (${ollamaUrl}): ${ollamaOnline ? 'EN LÍNEA' : 'APAGADO'}`
+      };
+    }
+
+    case 'omni_start_comfyui': {
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      const isWebMode = (window as any).__OMNI_IS_WEB__ || !(window as any).__TAURI_INTERNALS__;
+      if (!invokeFn) {
+        return { success: false, result: null, message: 'Puente nativo no disponible.' };
+      }
+      if (isWebMode) {
+        return { success: false, result: null, message: 'En la versión Web no se puede lanzar ComfyUI directamente desde el navegador; ábrelo en tu PC o usa la App de Escritorio.' };
+      }
+      const comfyUrl = (context.apiSettings?.image?.baseUrl || 'http://127.0.0.1:8188').replace(/\/$/, '');
+      const alreadyUp = await invokeFn('check_service_status', { url: `${comfyUrl}/system_stats` }).catch(() => false);
+      if (alreadyUp) {
+        return { success: true, result: { online: true, url: comfyUrl }, message: `ComfyUI ya está encendido y listo en ${comfyUrl}.` };
+      }
+      const comfyuiPath = (context.apiSettings as any)?.comfyuiPath || 'G:\\apps\\all_comfyui_installer\\ComfyUI';
+      try {
+        await invokeFn('launch_comfyui', { comfyuiPath });
+      } catch (e: any) {
+        return { success: false, result: { error: String(e) }, message: `No se pudo iniciar ComfyUI en "${comfyuiPath}": ${e?.message || e}` };
+      }
+      if (args.waitForReady === false) {
+        return { success: true, result: { launching: true, url: comfyUrl }, message: `ComfyUI iniciado en segundo plano (${comfyuiPath}).` };
+      }
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const up = await invokeFn('check_service_status', { url: `${comfyUrl}/system_stats` }).catch(() => false);
+        if (up) {
+          return { success: true, result: { online: true, url: comfyUrl }, message: `ComfyUI arrancó correctamente y ya está listo en ${comfyUrl}.` };
+        }
+      }
+      return { success: false, result: { online: false, url: comfyUrl }, message: `ComfyUI se lanzó (${comfyuiPath}) pero tardó más de 60s en responder en ${comfyUrl}. Espera unos segundos e intenta generar de nuevo.` };
+    }
+
     case 'omni_create_sprite':
     case 'omni_generate_sprite': {
       const {
