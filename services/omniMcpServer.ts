@@ -23,6 +23,7 @@ import {
 import { ProjectData } from '../types';
 import { describeStyle } from '../constants/promptDirectives';
 import { directPosePrompt } from '../constants/poseDirectives';
+import { COMFY_PRO_TOOLS, executeComfyProTool } from './comfyProTools';
 
 export const STYLE_ALIAS_MAP: Record<string, string> = {
   PIXEL_ART_8BIT: 'Pixel Art (8-bit)',
@@ -563,7 +564,8 @@ export const OMNI_MCP_TOOLS: OmniMcpTool[] = [
         }
       }
     }
-  }
+  },
+  ...COMFY_PRO_TOOLS
 ];
 
 /**
@@ -614,6 +616,15 @@ export const executeOmniMcpTool = async (
   }
 ): Promise<{ success: boolean; result: any; message: string }> => {
   console.log(`[Omni MCP] ⚙️ Ejecutando herramienta "${toolName}" con argumentos:`, args);
+
+  if (toolName.startsWith('comfy_')) {
+    try {
+      const comfyRes = await executeComfyProTool(toolName, args, context);
+      if (comfyRes) return comfyRes;
+    } catch (e: any) {
+      return falloDeGeneracion(toolName, e, { args });
+    }
+  }
 
   switch (toolName) {
     case 'omni_check_services': {
