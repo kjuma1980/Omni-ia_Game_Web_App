@@ -8,6 +8,7 @@ import Tooltip from './Tooltip';
 import PencilSparkleAnimation from './PencilSparkleAnimation';
 
 import { showToast } from '../utils/toast';
+import { syncAssetToEngine } from '../services/engineSyncService';
 
 interface AudioDesignerProps {
   state: ProjectData['audioState'];
@@ -351,6 +352,13 @@ const AudioDesigner: React.FC<AudioDesignerProps> = ({ state, updateState, apiSe
       setAudioBuffer(decodedBuffer);
       lastDecodedUrlRef.current = finalUrl;
       updateSubState({ audioUrl: finalUrl });
+
+      syncAssetToEngine({
+        kind: 'audio',
+        name: title || (category === 'sfx' ? 'SFX_Omni' : 'Music_Omni'),
+        dataUrlOrBase64: finalUrl,
+        extension: finalUrl.includes('audio/mp3') || finalUrl.includes('audio/mpeg') ? 'mp3' : 'wav',
+      }).catch(() => {});
     } catch (e: any) {
       console.error("Audio generation error:", e);
       alert(`Error generando audio: ${e.message || "Error desconocido"}`);

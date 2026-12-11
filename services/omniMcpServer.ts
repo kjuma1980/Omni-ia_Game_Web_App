@@ -24,6 +24,8 @@ import { ProjectData } from '../types';
 import { describeStyle } from '../constants/promptDirectives';
 import { directPosePrompt } from '../constants/poseDirectives';
 import { COMFY_PRO_TOOLS, executeComfyProTool } from './comfyProTools';
+import { CREADOR2D_MCP_TOOLS, executeCreador2dMcpTool } from './creador2dMcpTools';
+import { syncAssetToEngine } from './engineSyncService';
 
 export const STYLE_ALIAS_MAP: Record<string, string> = {
   PIXEL_ART_8BIT: 'Pixel Art (8-bit)',
@@ -108,7 +110,7 @@ export const OMNI_MCP_TOOLS: OmniMcpTool[] = [
         tab: {
           type: 'string',
           description: 'Pestaña del estudio',
-          enum: ['ASSETS', 'MUNDOS', 'ANIMACION', 'NARRATIVA', 'NPCS', 'SCRIPTS', 'AUDIO', 'SUITE3D']
+          enum: ['ASSETS', 'MUNDOS', 'CREADOR2D', 'ANIMACION', 'NARRATIVA', 'NPCS', 'SCRIPTS', 'AUDIO', 'SUITE3D']
         },
         initialIdea: {
           type: 'string',
@@ -565,7 +567,8 @@ export const OMNI_MCP_TOOLS: OmniMcpTool[] = [
       }
     }
   },
-  ...COMFY_PRO_TOOLS
+  ...COMFY_PRO_TOOLS,
+  ...CREADOR2D_MCP_TOOLS
 ];
 
 /**
@@ -600,6 +603,59 @@ const falloDeGeneracion = (
   };
 };
 
+const autoSyncMcpOutcome = async (toolName: string, result: any): Promise<void> => {
+  if (!result || typeof result !== 'object') return;
+  try {
+    if ((toolName === 'omni_create_sprite' || toolName === 'omni_generate_sprite') && result.imageUrl) {
+      await syncAssetToEngine({
+        kind: 'sprite',
+        name: result.characterName || result.suggestedName || 'Sprite_MCP',
+        dataUrlOrBase64: result.imageUrl,
+        extension: 'png',
+        style: result.style,
+      });
+    } else if (toolName === 'omni_create_world' && result.imageUrl) {
+      await syncAssetToEngine({
+        kind: 'world',
+        name: result.worldName || result.suggestedName || 'World_MCP',
+        dataUrlOrBase64: result.imageUrl,
+        extension: 'png',
+        style: result.style,
+      });
+    } else if (toolName === 'omni_create_animation' && (result.videoUrl || result.imageUrl)) {
+      await syncAssetToEngine({
+        kind: 'animation',
+        name: result.animationName || result.suggestedName || 'Anim_MCP',
+        dataUrlOrBase64: result.videoUrl || result.imageUrl,
+        extension: result.videoUrl ? 'mp4' : 'png',
+      });
+    } else if ((toolName === 'omni_create_music' || toolName === 'omni_create_sfx') && result.audioUrl) {
+      await syncAssetToEngine({
+        kind: 'audio',
+        name: result.name || result.suggestedName || 'Audio_MCP',
+        dataUrlOrBase64: result.audioUrl,
+        extension: result.audioUrl.includes('audio/mp3') ? 'mp3' : 'wav',
+      });
+    } else if (toolName === 'omni_create_voice' && result.audioBase64) {
+      await syncAssetToEngine({
+        kind: 'audio',
+        name: result.suggestedName || 'Voice_MCP',
+        dataUrlOrBase64: `data:${result.mimeType || 'audio/wav'};base64,${result.audioBase64}`,
+        extension: (result.mimeType || '').includes('mp3') ? 'mp3' : 'wav',
+      });
+    } else if (toolName === 'omni_create_3d_model' && result.modelUrl) {
+      await syncAssetToEngine({
+        kind: 'model3d',
+        name: result.modelName || result.suggestedName || 'Model3D_MCP',
+        dataUrlOrBase64: result.modelUrl,
+        extension: result.modelType || 'glb',
+      });
+    }
+  } catch {
+    // Nunca fallar la herramienta MCP por un error de sync opcional
+  }
+};
+
 /**
  * Despachador de ejecución de herramientas MCP dentro del ecosistema de Omni-IA Game
  */
@@ -626,6 +682,16 @@ export const executeOmniMcpTool = async (
     }
   }
 
+  if (toolName.startsWith('creador2d_')) {
+    try {
+      const c2dRes = await executeCreador2dMcpTool(toolName, args);
+      if (c2dRes) return c2dRes;
+    } catch (e: any) {
+      return falloDeGeneracion(toolName, e, { args });
+    }
+  }
+
+  const outcome = await (async (): Promise<{ success: boolean; result: any; message: string }> => {
   switch (toolName) {
     case 'omni_check_services': {
       const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
@@ -1131,4 +1197,10 @@ export const executeOmniMcpTool = async (
         message: `Herramienta desconocida: "${toolName}".`
       };
   }
+  })();
+
+  if (outcome.success) {
+    await autoSyncMcpOutcome(toolName, outcome.result);
+  }
+  return outcome;
 };

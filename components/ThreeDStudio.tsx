@@ -8,6 +8,7 @@ import { safeImageSrc } from '../services/localService';
 import PencilSparkleAnimation from './PencilSparkleAnimation';
 
 import { showToast } from '../utils/toast';
+import { syncAssetToEngine } from '../services/engineSyncService';
 
 interface ThreeDStudioProps {
   state: ProjectData['threeDState'];
@@ -112,6 +113,13 @@ const ThreeDStudio: React.FC<ThreeDStudioProps> = ({ state, updateState, apiSett
         resultModelType: result.modelType,
         progressText: 'Modelo 3D cargado de forma exitosa.'
       });
+
+      syncAssetToEngine({
+        kind: 'model3d',
+        name: activePrompt.slice(0, 32) || 'Model3D_Omni',
+        dataUrlOrBase64: result.modelUrl,
+        extension: result.modelType || 'glb',
+      }).catch(() => {});
     } catch (err: any) {
       console.error(err);
       setErrorMsg(err.message || "Error inesperado procesando el modelo 3D.");

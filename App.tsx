@@ -21,10 +21,20 @@ import Tooltip from './components/Tooltip';
 import AuthScreen, { clearStoredAuth, getAuthServerUrl, readStoredEmail, readStoredToken } from './components/AuthScreen';
 import { Box, Code, Music, Globe, ScrollText, Activity, Save, FolderOpen, Trash2, Plus, Settings, Power, Zap, Terminal, X, HelpCircle, Users, Sparkles, Loader2, CheckCircle2 } from 'lucide-react';
 import { publicarWorkflows } from './services/publicarWorkflows';
+import { iniciarPuenteMcp } from './services/omniMcpPuente';
 import { getServices } from './modules/creador2d/state/services';
 import { processAssetsBase64, ensureAssetBase64 } from './utils/imageUtils';
 import { checkForUpdates, UpdateManifest, CURRENT_VERSION } from './services/updateService';
 import UpdateModal from './components/UpdateModal';
+import { EngineSyncModal } from './components/EngineSyncModal';
+import {
+  getEngineSyncConfig,
+  getEngineSyncStatus,
+  pollEngineSyncJobs,
+  syncAssetToEngine,
+  updateEngineSyncJob,
+} from './services/engineSyncService';
+import { executeOmniMcpTool } from './services/omniMcpServer';
 import { getLlamaServerState, stopLlamaServer } from './services/llamaServerService';
 import { comfyWS } from './services/comfyWebSocket';
 import { exportarProyectoOmni, importarProyectoOmni, esArchivoOmni } from './services/omniCrypto';
@@ -731,6 +741,7 @@ const App: React.FC = () => {
   const [services, setServices] = useState<{
     textProvider: string;
     textStatus: 'ready' | 'loading' | 'offline' | 'configured' | 'missing_key';
+    textAuthMode?: 'api_key' | 'oauth' | 'mcp';
     textModelName?: string;
     comfyui: boolean;
     edgetts: boolean;
@@ -742,11 +753,48 @@ const App: React.FC = () => {
   });
   const [isLaunching, setIsLaunching] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
+  const [isEngineSyncOpen, setIsEngineSyncOpen] = useState(false);
+  const [engineSyncOnline, setEngineSyncOnline] = useState<{
+    enabled: boolean;
+    engine: string;
+    connectedName: string | null;
+  }>(() => {
+    const cfg = getEngineSyncConfig();
+    return { enabled: cfg.enabled, engine: cfg.engine, connectedName: null };
+  });
   // El autoinstalador de Ollama no se pinta hasta que el de ComfyUI se aparta.
   const [comfyResuelto, setComfyResuelto] = useState(false);
   const [consoleLogs, setConsoleLogs] = useState("");
 
 
+
+  /**
+   * Puente hacia los agentes externos (Claude Desktop, Cursor, Antigravity).
+   *
+   * La aplicacion SONDEA el puente local; no abre ningun puerto. Si el puente
+   * no esta levantado, cada intento falla al instante y se reintenta cada
+   * minuto: quien no use agentes externos no nota que esto existe.
+   *
+   * El contexto se lee en CADA trabajo a traves de la referencia, no se captura
+   * aqui: asi una herramienta lanzada desde fuera usa los ajustes y el proyecto
+   * que el usuario tiene AHORA.
+   */
+  const contextoPuenteRef = useRef({ project, currentTab });
+  contextoPuenteRef.current = { project, currentTab };
+
+  useEffect(() => {
+    const parar = iniciarPuenteMcp(() => {
+      const { project: p, currentTab: t } = contextoPuenteRef.current;
+      return {
+        projectName: p.name,
+        projectId: p.id,
+        assetCount: p.assets?.length ?? 0,
+        apiSettings: p.apiSettings,
+        currentTab: String(t),
+      };
+    });
+    return parar;
+  }, []);
 
   // Redirect to ASSETS tab if the active tab gets disabled in settings
   useEffect(() => {
@@ -803,6 +851,10 @@ const App: React.FC = () => {
         if (!invoke) return;
 
         const provider = project.apiSettings.text.provider || 'gemini';
+        const textAuthMode: 'api_key' | 'oauth' | 'mcp' =
+          (project.apiSettings.text as any).authModes?.[provider] ||
+          (project.apiSettings.text as any).authMode ||
+          'api_key';
         let textStatus: 'ready' | 'loading' | 'offline' | 'configured' | 'missing_key' = 'offline';
         let textModelName: string | undefined = project.apiSettings.text.model;
 
@@ -845,6 +897,16 @@ const App: React.FC = () => {
             s.threeD?.omniDeployApiKey ||
             s.text?.apiKeys?.['omnideploy'];
           textStatus = odKey && String(odKey).trim() ? 'configured' : 'missing_key';
+        } else if (['anthropic', 'openai', 'gemini'].includes(provider) && textAuthMode !== 'api_key') {
+          const authRes: any = await invoke('detect_agent_auth_status').catch(() => null);
+          const stateObj =
+            provider === 'anthropic'
+              ? authRes?.claude
+              : provider === 'openai'
+              ? authRes?.codex
+              : authRes?.antigravity;
+          const ok = textAuthMode === 'mcp' ? !!stateObj?.mcp_connected : !!stateObj?.logged_in;
+          textStatus = ok ? 'configured' : 'missing_key';
         } else {
           // Proveedores Cloud (Gemini, OpenAI, Anthropic, DeepSeek, Qwen, Kimi, etc.)
           const key = project.apiSettings.text.apiKeys?.[provider] || project.apiSettings.text.apiKey;
@@ -861,10 +923,92 @@ const App: React.FC = () => {
         setServices({
           textProvider: provider,
           textStatus,
+          textAuthMode,
           textModelName,
           comfyui: !!comfyActive,
           edgetts: !!edgeActive
         });
+
+        const engCfg = getEngineSyncConfig();
+        const engStatus = await getEngineSyncStatus();
+        const connectedMatch =
+          engStatus.connected_engines.find((e) => e.engine === engCfg.engine) ||
+          engStatus.connected_engines[0];
+        setEngineSyncOnline({
+          enabled: engCfg.enabled,
+          engine: engCfg.engine,
+          connectedName: connectedMatch ? `${connectedMatch.engine.toUpperCase()} (${connectedMatch.project_name})` : null,
+        });
+
+        // Procesar trabajos solicitados directamente desde Unity/Godot/Unreal
+        const pendingJobs = await pollEngineSyncJobs();
+        for (const job of pendingJobs) {
+          (async () => {
+            try {
+              const ctx = {
+                projectName: project.name,
+                projectId: project.id,
+                assetCount: project.assets.length,
+                apiSettings: project.apiSettings,
+              };
+              let toolName = 'omni_create_3d_model';
+              let args: Record<string, any> = { prompt: job.prompt, modelName: job.name };
+              if (job.kind === 'sprite') {
+                toolName = 'omni_create_sprite';
+                args = { prompt: job.prompt, characterName: job.name, style: job.style || 'Pixel Art (16-bit)', autoRemoveBackground: true };
+              } else if (job.kind === 'world') {
+                toolName = 'omni_create_world';
+                args = { prompt: job.prompt, worldName: job.name, style: job.style || 'Pixel Art (16-bit)' };
+              } else if (job.kind === 'animation') {
+                toolName = 'omni_create_animation';
+                args = { prompt: job.prompt, animationName: job.name };
+              } else if (job.kind === 'audio') {
+                toolName = 'omni_create_sfx';
+                args = { prompt: job.prompt, name: job.name };
+              } else if (job.kind === 'script') {
+                toolName = 'omni_generate_game_script';
+                args = { engine: job.engine, systemDescription: job.prompt };
+              }
+
+              const res = await executeOmniMcpTool(toolName, args, ctx);
+              if (!res.success) {
+                await updateEngineSyncJob(job.id, 'error', undefined, res.message);
+                return;
+              }
+
+              const r = res.result || {};
+              const syncRes = await syncAssetToEngine({
+                kind: (job.kind as any) || 'model3d',
+                name: job.name,
+                dataUrlOrBase64: r.modelUrl || r.imageUrl || r.videoUrl || r.audioUrl || undefined,
+                textContent: r.code || (typeof r === 'string' ? r : undefined),
+                extension:
+                  job.kind === 'model3d'
+                    ? (r.modelType || 'glb')
+                    : job.kind === 'script'
+                    ? (job.engine === 'godot' ? 'gd' : job.engine === 'unreal' ? 'h' : 'cs')
+                    : job.kind === 'audio'
+                    ? 'wav'
+                    : job.kind === 'animation' && r.videoUrl
+                    ? 'mp4'
+                    : 'png',
+                style: job.style,
+                force: true,
+                overrideEngine: job.engine,
+                overrideProjectPath: job.project_path,
+              });
+
+              await updateEngineSyncJob(
+                job.id,
+                syncRes.ok ? 'done' : 'error',
+                syncRes.relativePath,
+                syncRes.error
+              );
+            } catch (err: any) {
+              await updateEngineSyncJob(job.id, 'error', undefined, err?.message || String(err));
+            }
+          })();
+        }
 
         if (comfyActive) {
           setIsLaunching(false);
@@ -1861,11 +2005,23 @@ const App: React.FC = () => {
              )}
               {services.textStatus === 'configured' && (
                 <span className="text-green-400">
-                  {services.textProvider === 'omnideploy' ? 'LISTO (OMNIDEPLOY)' : 'LISTO (NUBE)'}
+                  {services.textProvider === 'omnideploy'
+                    ? 'LISTO (OMNIDEPLOY)'
+                    : services.textAuthMode === 'oauth'
+                    ? 'LISTO (LOGIN AUTH)'
+                    : services.textAuthMode === 'mcp'
+                    ? 'LISTO (MCP)'
+                    : 'LISTO (NUBE)'}
                 </span>
               )}
              {services.textStatus === 'missing_key' && (
-               <span className="text-amber-400">SIN API KEY</span>
+               <span className="text-amber-400">
+                 {services.textAuthMode === 'oauth'
+                   ? 'SIN SESIÓN OAUTH'
+                   : services.textAuthMode === 'mcp'
+                   ? 'MCP DESCONECTADO'
+                   : 'SIN API KEY'}
+               </span>
              )}
              {services.textStatus === 'offline' && (
                <span className="text-red-500">DESCONECTADO</span>
@@ -1913,6 +2069,25 @@ const App: React.FC = () => {
                 </button>
               </Tooltip>
            </span>
+           <div className="h-3 w-px bg-slate-800"></div>
+           <button
+             onClick={() => setIsEngineSyncOpen(true)}
+             className={`px-2 py-0.5 rounded border flex items-center gap-1.5 transition-all text-[10px] font-bold ${
+               engineSyncOnline.connectedName
+                 ? 'bg-emerald-950/50 border-emerald-600/50 text-emerald-300'
+                 : engineSyncOnline.enabled
+                 ? 'bg-amber-950/40 border-amber-700/50 text-amber-300'
+                 : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+             }`}
+             title="Configurar sincronización en vivo con Unity, Godot o Unreal"
+           >
+             <span className={`w-1.5 h-1.5 rounded-full ${engineSyncOnline.connectedName ? 'bg-emerald-400 animate-pulse' : engineSyncOnline.enabled ? 'bg-amber-400' : 'bg-slate-500'}`} />
+             {engineSyncOnline.connectedName
+               ? `MOTOR: ${engineSyncOnline.connectedName}`
+               : engineSyncOnline.enabled
+               ? `SYNC: ${engineSyncOnline.engine.toUpperCase()}`
+               : 'MOTOR SYNC'}
+           </button>
         </div>
         <div className="flex gap-4 items-center">
            {licenseOnline.checked && !licenseOnline.valid && (
@@ -2097,6 +2272,14 @@ const App: React.FC = () => {
         }}
         updateData={updateManifest || { hasUpdate: false, version: '0.2.9', notes: [], url: '' }}
         showTooltips={project.showTooltips}
+      />
+
+      <EngineSyncModal
+        isOpen={isEngineSyncOpen}
+        onClose={() => setIsEngineSyncOpen(false)}
+        onConfigChanged={(cfg) =>
+          setEngineSyncOnline((prev) => ({ ...prev, enabled: cfg.enabled, engine: cfg.engine }))
+        }
       />
 
       {/* Toast Flotante Efímero (1.5s sin bloqueo) */}

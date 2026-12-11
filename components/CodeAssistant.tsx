@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown';
 import PencilSparkleAnimation from './PencilSparkleAnimation';
 
 import { showToast } from '../utils/toast';
+import { syncAssetToEngine } from '../services/engineSyncService';
 
 interface CodeAssistantProps {
   state: ProjectData['codeState'];
@@ -88,6 +89,16 @@ const CodeAssistant: React.FC<CodeAssistantProps> = ({ state, updateState, apiSe
         type: 'code' 
       };
       updateState({ messages: [...newMessages, modelMsg] });
+      const codeBody = extractCodeBlock(responseText);
+      if (codeBody) {
+        const ext = exportFormat === 'godot' ? 'gd' : exportFormat === 'unreal' ? 'h' : exportFormat === 'json' ? 'json' : 'cs';
+        syncAssetToEngine({
+          kind: 'script',
+          name: filename || 'GameLogic',
+          textContent: codeBody,
+          extension: ext,
+        }).catch(() => {});
+      }
     } catch (error) {
       updateState({ messages: [...newMessages, { id: `err_${Date.now()}`, role: 'model', content: "System Failure: Connection severed (or local model offline).", type: 'text' }] });
     } finally {

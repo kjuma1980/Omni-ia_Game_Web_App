@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ProjectData, FenixAgentConfig, DEFAULT_FENIX_CONFIG, FenixTtsEngine } from '../types';
 import { Settings, Server, Cpu, Music, Download, RefreshCw, X, AlertTriangle, Image, Video, Mic, CheckCircle, Loader2, Cloud, ToggleLeft, ToggleRight, Upload, Trash2, Box, Users, Code2, Folder, File, Terminal, Lock, AlertCircle, Layers, Boxes, Play, Check, Sparkles, Volume2, VolumeX, UserCheck, Gamepad2, Brain, Wand2, Save } from 'lucide-react';
 import { getOllamaModels, pedirJsonLocal, enviarJsonLocal, pullOllamaModel, testProviderConnection } from '../services/localService';
+import { fetchLiveProviderModels } from '../services/aiProvider';
 import { isTtsServerAlive, ensureTtsServerRunning, stopTtsServer } from '../services/ttsService';
 import { getLlamaServerModels, selectGgufFile, startLlamaServer, stopLlamaServer, isLlamaServerAlive, listGgufModels, GgufModelInfo, getLlamaServerState } from '../services/llamaServerService';
 import { flushOtherLocalProviders } from '../services/memoryOrchestrator';
@@ -86,9 +87,9 @@ function hayEntornoTauri(): boolean {
 }
 
 const PREDEFINED_CODE_MODELS: Record<string, string[]> = {
-  gemini: ['gemini-3.5-flash', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-1.5-flash'],
-  anthropic: ['claude-opus-4-8', 'claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
-  openai: ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'o4-mini', 'o3-mini', 'gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo'],
+  gemini: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+  anthropic: ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022'],
+  openai: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'gpt-5', 'o4-mini', 'o3', 'gpt-4.1', 'gpt-4o', 'gpt-4o-mini'],
   deepseek: ['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-coder'],
   qwen: ['qwen3.7-max', 'qwen3.7-plus', 'qwen3-coder-plus', 'qwen-max', 'qwen-plus', 'qwen-coder-plus'],
   kimi: ['kimi-k2.6', 'kimi-k2.5', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
@@ -98,9 +99,9 @@ const PREDEFINED_CODE_MODELS: Record<string, string[]> = {
 };
 
 const PREDEFINED_NPC_MODELS: Record<string, string[]> = {
-  gemini: ['gemini-3.5-flash', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-1.5-flash'],
-  anthropic: ['claude-opus-4-8', 'claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-3-5-sonnet-20241022', 'claude-3-opus-20240229'],
-  openai: ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'o4-mini', 'o3-mini', 'gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo'],
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+  anthropic: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-3-5-sonnet-20241022'],
+  openai: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5', 'o4-mini', 'gpt-4.1', 'gpt-4o', 'gpt-4o-mini'],
   deepseek: ['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat'],
   qwen: ['qwen3.7-max', 'qwen3.7-plus', 'qwen-max', 'qwen-plus'],
   kimi: ['kimi-k2.6', 'kimi-k2.5', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
@@ -110,9 +111,9 @@ const PREDEFINED_NPC_MODELS: Record<string, string[]> = {
 };
 
 const PREDEFINED_TEXT_MODELS: Record<string, string[]> = {
-  gemini: ['gemini-3.5-flash', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-1.5-flash'],
-  anthropic: ['claude-opus-4-8', 'claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
-  openai: ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'o4-mini', 'o3-mini', 'gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo'],
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+  anthropic: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-3-5-sonnet-20241022'],
+  openai: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'gpt-5', 'o4-mini', 'o3', 'gpt-4.1', 'gpt-4o', 'gpt-4o-mini'],
   deepseek: ['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat'],
   qwen: ['qwen3.7-max', 'qwen3.7-plus', 'qwen-max', 'qwen-plus'],
   kimi: ['kimi-k2.6', 'kimi-k2.5', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
@@ -351,6 +352,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   useEffect(() => {
+    if (isOpen && !agentAuthStatus) {
+      refreshAgentAuthStatus();
+    }
     if (isOpen && activeTab === 'fenix') {
       checkTtsStatus();
     }
@@ -735,6 +739,24 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingAgentAuth, setCheckingAgentAuth] = useState(false);
   const [mcpConnecting, setMcpConnecting] = useState(false);
   const [mcpConnectMessage, setMcpConnectMessage] = useState('');
+  const [dynamicCloudModels, setDynamicCloudModels] = useState<Record<string, string[]>>({});
+  const [loadingLiveModels, setLoadingLiveModels] = useState(false);
+
+  const syncLiveModelsFromAuth = (res: any) => {
+    if (!res) return;
+    setDynamicCloudModels((prev) => ({
+      ...prev,
+      ...(Array.isArray(res?.claude?.models) && res.claude.models.length > 0
+        ? { anthropic: res.claude.models }
+        : {}),
+      ...(Array.isArray(res?.codex?.models) && res.codex.models.length > 0
+        ? { openai: res.codex.models }
+        : {}),
+      ...(Array.isArray(res?.antigravity?.models) && res.antigravity.models.length > 0
+        ? { gemini: res.antigravity.models }
+        : {}),
+    }));
+  };
 
   const refreshAgentAuthStatus = async () => {
     setCheckingAgentAuth(true);
@@ -743,12 +765,45 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       if (invokeFn) {
         const res = await invokeFn('detect_agent_auth_status');
         setAgentAuthStatus(res);
+        syncLiveModelsFromAuth(res);
       }
     } catch (e: any) {
       console.warn('[AgentAuth] Error detectando sesiones:', e);
     } finally {
       setCheckingAgentAuth(false);
     }
+  };
+
+  const refreshLiveCloudModels = async (
+    provider: string,
+    apiKey?: string,
+    authMode: 'api_key' | 'oauth' | 'mcp' = 'api_key'
+  ) => {
+    if (!['gemini', 'anthropic', 'openai'].includes(provider)) return;
+    setLoadingLiveModels(true);
+    try {
+      if (authMode !== 'api_key') {
+        await refreshAgentAuthStatus();
+      } else if (apiKey?.trim()) {
+        const live = await fetchLiveProviderModels(provider, apiKey);
+        if (live.length > 0) {
+          setDynamicCloudModels((prev) => ({ ...prev, [provider]: live }));
+        }
+      }
+    } finally {
+      setLoadingLiveModels(false);
+    }
+  };
+
+  const getMergedCloudModels = (
+    provider: string,
+    fallbackMap: Record<string, string[]> = PREDEFINED_TEXT_MODELS
+  ): string[] => {
+    const live = dynamicCloudModels[provider] || [];
+    const fallback = fallbackMap[provider] || [];
+    if (live.length === 0) return fallback;
+    const seen = new Set(live);
+    return [...live, ...fallback.filter((m) => !seen.has(m))];
   };
 
   const handleLoginAgentCli = async (prov: string) => {
@@ -765,13 +820,14 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handleConnectAgentMcp = async () => {
+  const handleConnectAgentMcp = async (overrideLevel?: 'read_only' | 'studio' | 'full') => {
     setMcpConnecting(true);
     setMcpConnectMessage('');
     try {
       const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
       if (invokeFn) {
-        const msg = await invokeFn('connect_agent_mcp');
+        const level = overrideLevel || fenixConfig.mcpPermissionLevel || 'studio';
+        const msg = await invokeFn('connect_agent_mcp', { permissionLevel: level });
         setMcpConnectMessage(String(msg));
         await refreshAgentAuthStatus();
       }
@@ -780,6 +836,140 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally {
       setMcpConnecting(false);
     }
+  };
+
+  const renderSubscriptionAuthBar = (
+    provider: string,
+    authMode: 'api_key' | 'oauth' | 'mcp',
+    onChangeAuthMode: (mode: 'api_key' | 'oauth' | 'mcp') => void
+  ) => {
+    if (!['anthropic', 'openai', 'gemini'].includes(provider)) return null;
+
+    const statusObj =
+      provider === 'anthropic'
+        ? agentAuthStatus?.claude
+        : provider === 'openai'
+        ? agentAuthStatus?.codex
+        : agentAuthStatus?.antigravity;
+
+    const cliProv =
+      provider === 'anthropic'
+        ? 'claude-cli'
+        : provider === 'openai'
+        ? 'codex-cli'
+        : authMode === 'mcp'
+        ? 'antigravity-cli'
+        : 'gemini-cli';
+
+    const modes: Array<{ id: 'api_key' | 'oauth' | 'mcp'; label: string }> = [
+      { id: 'api_key', label: '🔑 API Key' },
+      {
+        id: 'oauth',
+        label:
+          provider === 'anthropic'
+            ? '🔐 Login Auth (Claude)'
+            : provider === 'openai'
+            ? '🔐 Login Auth (ChatGPT/Codex)'
+            : '🔐 Login Auth (Gemini CLI)',
+      },
+      ...(provider === 'gemini' ? [{ id: 'mcp' as const, label: '🚀 MCP (Antigravity)' }] : []),
+    ];
+
+    return (
+      <div className="p-3 bg-slate-900/70 border border-indigo-500/30 rounded-lg space-y-2.5">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <span className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider">
+            Modo de Acceso ({provider.toUpperCase()})
+          </span>
+          <div className="flex bg-slate-950 p-1 rounded-lg border border-slate-800 gap-1 flex-wrap">
+            {modes.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  onChangeAuthMode(m.id);
+                  if (m.id !== 'api_key' && !agentAuthStatus) {
+                    refreshAgentAuthStatus();
+                  }
+                }}
+                className={`px-2.5 py-1 text-[11px] rounded font-bold transition-all ${
+                  authMode === m.id
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {authMode !== 'api_key' && (
+          <div className="p-2.5 bg-slate-950/90 border border-slate-800 rounded space-y-2 text-[11px]">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2 py-0.5 rounded font-bold ${
+                    statusObj?.logged_in || (authMode === 'mcp' && statusObj?.mcp_connected)
+                      ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/50'
+                      : 'bg-amber-950 text-amber-400 border border-amber-700/50'
+                  }`}
+                >
+                  {authMode === 'mcp'
+                    ? statusObj?.mcp_connected
+                      ? '🟢 MCP Conectado'
+                      : '🟡 MCP No Conectado'
+                    : statusObj?.logged_in
+                    ? `🟢 Sesión Activa${statusObj?.account_label ? ` (${statusObj.account_label})` : ''}`
+                    : statusObj?.installed
+                    ? '🟡 CLI Detectada — Sin Sesión'
+                    : '⚪ CLI no detectada'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={refreshAgentAuthStatus}
+                  disabled={checkingAgentAuth}
+                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 font-semibold transition-colors"
+                >
+                  {checkingAgentAuth ? 'Comprobando...' : 'Comprobar Estado'}
+                </button>
+                {authMode === 'oauth' && (
+                  <button
+                    type="button"
+                    onClick={() => handleLoginAgentCli(cliProv)}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded font-semibold transition-colors"
+                  >
+                    Iniciar Sesión (OAuth)
+                  </button>
+                )}
+                {authMode === 'mcp' && (
+                  <button
+                    type="button"
+                    onClick={() => handleConnectAgentMcp()}
+                    disabled={mcpConnecting}
+                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-semibold transition-colors"
+                  >
+                    {mcpConnecting ? 'Conectando...' : 'Conectar MCP (1-clic)'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {mcpConnectMessage && (
+              <p className="text-[10px] text-cyan-300 font-mono">{mcpConnectMessage}</p>
+            )}
+            <p className="text-[10px] text-slate-500">
+              {authMode === 'mcp'
+                ? 'Usa el puente MCP de Omni-IA Game (127.0.0.1:4315) o Gemini/Antigravity CLI en escritorio.'
+                : 'Usa tu suscripción activa sin consumir API Key. Se aplica en Narrativa, NPCs, Scripts y Prompt Engineer.'}
+            </p>
+          </div>
+        )}
+      </div>
+    );
   };
   const [npcModels, setNpcModels] = useState<string[]>([]);
   const [npcModelsError, setNpcModelsError] = useState('');
@@ -1009,6 +1199,50 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       [section]: { loading: true, success: null, message: 'Probando conexión...' }
     }));
     try {
+      const sectionAuthMode =
+        section === 'text'
+          ? settings.text.authModes?.[provider] || settings.text.authMode || 'api_key'
+          : section === 'npcs'
+          ? settings.npcs?.authModes?.[provider] || settings.npcs?.authMode || 'api_key'
+          : section === 'code'
+          ? settings.code?.authModes?.[provider] || settings.code?.authMode || 'api_key'
+          : section === 'image'
+          ? settings.image.authModes?.[provider] || settings.image.authMode || 'api_key'
+          : section === 'video'
+          ? settings.video.authModes?.[provider] || settings.video.authMode || 'api_key'
+          : section === 'tts'
+          ? settings.audio.ttsAuthModes?.[provider] || settings.audio.ttsAuthMode || 'api_key'
+          : section === 'music' || section === 'audio'
+          ? settings.audio.musicAuthModes?.[provider] || settings.audio.musicAuthMode || 'api_key'
+          : section === 'threeD'
+          ? settings.threeD.authModes?.[provider] || settings.threeD.authMode || 'api_key'
+          : 'api_key';
+
+      if (
+        ['text', 'npcs', 'code', 'image', 'video', 'tts', 'music', 'audio', 'threeD'].includes(section) &&
+        ['anthropic', 'openai', 'gemini'].includes(provider) &&
+        sectionAuthMode !== 'api_key'
+      ) {
+        const res = await invoke('detect_agent_auth_status');
+        setAgentAuthStatus(res);
+        syncLiveModelsFromAuth(res);
+        const st =
+          provider === 'anthropic'
+            ? res?.claude
+            : provider === 'openai'
+            ? res?.codex
+            : res?.antigravity;
+        const ok = sectionAuthMode === 'mcp' ? !!st?.mcp_connected : !!st?.logged_in;
+        const msg = ok
+          ? `✅ ${sectionAuthMode === 'mcp' ? 'MCP conectado' : 'Sesión Login Auth activa'}${st?.account_label ? ` (${st.account_label})` : ''}.`
+          : `⚠️ ${sectionAuthMode === 'mcp' ? 'MCP no conectado. Pulsa "Conectar MCP (1-clic)".' : 'Sesión OAuth no activa. Pulsa "Iniciar Sesión (OAuth)".'}`;
+        setTestStates(prev => ({
+          ...prev,
+          [section]: { loading: false, success: ok, message: msg }
+        }));
+        return;
+      }
+
       const result = await testProviderConnection(provider, url, apiKey);
       setTestStates(prev => ({
         ...prev,
@@ -3041,38 +3275,81 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                  {/* API Key global — oculta para Ollama/LM-Studio/LLama-Server (tienen su propio campo o no requieren) */}
-                  {settings.text.provider !== 'ollama' && settings.text.provider !== 'lm-studio' && settings.text.provider !== 'llama-server' && (settings.text.provider as string) !== 'omnideploy' && (
-                    <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
-                        <input
-                          type="password"
-                          value={settings.text.apiKeys?.[settings.text.provider] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                            updateTextSettings({
-                              apiKey: e.target.value
-                            });
-                          }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
-                          placeholder={settings.text.provider === 'nvidia' ? 'nvapi-...' : settings.text.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
-                        />
-                        <p className="text-[10px] text-slate-600 mt-1">Si usas Gemini, deja esto vacío para usar la clave del sistema, o ingresa una propia.</p>
-                      </div>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const textAuthMode =
+                      settings.text.authModes?.[settings.text.provider] ||
+                      settings.text.authMode ||
+                      'api_key';
+                    return (
+                      <>
+                        {renderSubscriptionAuthBar(settings.text.provider, textAuthMode, (mode) => {
+                          updateTextSettings({
+                            authMode: mode,
+                            authModes: {
+                              ...(settings.text.authModes || {}),
+                              [settings.text.provider]: mode,
+                            },
+                          });
+                        })}
+
+                        {/* API Key global — oculta para Ollama/LM-Studio/LLama-Server o cuando se usa Login Auth / MCP */}
+                        {textAuthMode === 'api_key' && settings.text.provider !== 'ollama' && settings.text.provider !== 'lm-studio' && settings.text.provider !== 'llama-server' && (settings.text.provider as string) !== 'omnideploy' && (
+                          <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
+                            <div>
+                              <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
+                              <input
+                                type="password"
+                                value={settings.text.apiKeys?.[settings.text.provider] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                  updateTextSettings({
+                                    apiKey: e.target.value
+                                  });
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
+                                placeholder={settings.text.provider === 'nvidia' ? 'nvapi-...' : settings.text.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                              />
+                              <p className="text-[10px] text-slate-600 mt-1">Si usas Gemini, deja esto vacío para usar la clave del sistema, o ingresa una propia.</p>
+                            </div>
+                          </Tooltip>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* Cloud providers (Gemini/Anthropic/OpenAI/DeepSeek/Qwen/Kimi/OpenRouter/CometAPI/NVIDIA): selector de modelos */}
                   {['gemini', 'anthropic', 'openai', 'deepseek', 'qwen', 'kimi', 'openrouter', 'cometapi', 'nvidia'].includes(settings.text.provider) && (() => {
                     const provider = settings.text.provider;
-                    const predefined = PREDEFINED_TEXT_MODELS[provider] || [];
+                    const predefined = getMergedCloudModels(provider, PREDEFINED_TEXT_MODELS);
+                    const liveCount = (dynamicCloudModels[provider] || []).length;
+                    const textAuthMode = settings.text.authModes?.[provider] || settings.text.authMode || 'api_key';
+                    const textApiKey = settings.text.apiKeys?.[provider] || settings.text.apiKey || '';
                     const currentModel = settings.text.model || '';
                     const isCustomModel = currentModel !== '' && !predefined.includes(currentModel);
 
                     return (
                       <Tooltip id="settingsTextModelSelect" showTooltips={showTooltips} className="block">
                         <div className="space-y-2 mt-2">
-                          <label className="block text-xs text-slate-500 uppercase mb-1">Modelo de Texto ({provider.toUpperCase()})</label>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="block text-xs text-slate-500 uppercase">
+                              Modelo de Texto ({provider.toUpperCase()})
+                              {liveCount > 0 && (
+                                <span className="ml-2 text-[10px] text-emerald-400 normal-case font-semibold">
+                                  ● {liveCount} modelos actuales detectados
+                                </span>
+                              )}
+                            </label>
+                            {['gemini', 'anthropic', 'openai'].includes(provider) && (
+                              <button
+                                type="button"
+                                onClick={() => refreshLiveCloudModels(provider, textApiKey, textAuthMode)}
+                                disabled={loadingLiveModels || checkingAgentAuth}
+                                className="px-2 py-0.5 text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700 flex items-center gap-1"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${(loadingLiveModels || checkingAgentAuth) ? 'animate-spin' : ''}`} />
+                                Actualizar modelos
+                              </button>
+                            )}
+                          </div>
                           <select
                             value={isCustomModel ? 'custom' : (currentModel || predefined[0] || '')}
                             onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -3375,7 +3652,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                         </p>
                         <p className="text-[10px] text-slate-500 mt-0.5">
                           {settings.promptEngineer?.useTextProvider
-                            ? `Actualmente: ${settings.text.provider.toUpperCase()}`
+                            ? `Actualmente: ${settings.text.provider.toUpperCase()} (${(settings.text.authModes?.[settings.text.provider] || settings.text.authMode || 'api_key').toUpperCase()})`
                             : 'Configura un proveedor específico para el Prompt Engineer'}
                         </p>
                       </div>
@@ -3434,29 +3711,53 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                         {/* LLAMA-SERVER (LLAMA.CPP NATIVO) */}
                         {settings.promptEngineer?.provider === 'llama-server' && renderLlamaCppPanel('pe')}
 
-                        {settings.promptEngineer?.provider !== 'ollama' && settings.promptEngineer?.provider !== 'lm-studio' && settings.promptEngineer?.provider !== 'llama-server' && (settings.promptEngineer?.provider as string) !== 'omnideploy' && (
-                          <div>
-                            <label className="block text-xs text-slate-500 uppercase mb-1">API Key ({settings.promptEngineer?.provider?.toUpperCase()})</label>
-                            <input
-                              type="password"
-                              value={settings.promptEngineer?.apiKeys?.[settings.promptEngineer?.provider || 'gemini'] || settings.promptEngineer?.apiKey || ''}
-                              onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-                                const val = e.target.value;
-                                const currentProvider = settings.promptEngineer?.provider || 'gemini';
-                                const newApiKeys = { ...(settings.promptEngineer?.apiKeys || {}), [currentProvider]: val };
-                                updateSettings({ 
-                                  promptEngineer: { 
-                                    ...settings.promptEngineer, 
-                                    apiKey: val, 
-                                    apiKeys: newApiKeys 
-                                  } 
+                        {(() => {
+                          const peProv = settings.promptEngineer?.provider || 'gemini';
+                          const peAuthMode =
+                            settings.promptEngineer?.authModes?.[peProv] ||
+                            settings.promptEngineer?.authMode ||
+                            'api_key';
+                          return (
+                            <>
+                              {renderSubscriptionAuthBar(peProv, peAuthMode, (mode) => {
+                                updateSettings({
+                                  promptEngineer: {
+                                    ...settings.promptEngineer,
+                                    authMode: mode,
+                                    authModes: {
+                                      ...(settings.promptEngineer?.authModes || {}),
+                                      [peProv]: mode,
+                                    },
+                                  },
                                 });
-                              }}
-                              className="w-full bg-slate-900 border border-amber-700/50 rounded p-2 text-sm text-slate-300 font-mono"
-                              placeholder={settings.promptEngineer?.provider === 'nvidia' ? 'nvapi-...' : settings.promptEngineer?.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
-                            />
-                          </div>
-                        )}
+                              })}
+
+                              {peAuthMode === 'api_key' && settings.promptEngineer?.provider !== 'ollama' && settings.promptEngineer?.provider !== 'lm-studio' && settings.promptEngineer?.provider !== 'llama-server' && (settings.promptEngineer?.provider as string) !== 'omnideploy' && (
+                                <div>
+                                  <label className="block text-xs text-slate-500 uppercase mb-1">API Key ({settings.promptEngineer?.provider?.toUpperCase()})</label>
+                                  <input
+                                    type="password"
+                                    value={settings.promptEngineer?.apiKeys?.[settings.promptEngineer?.provider || 'gemini'] || settings.promptEngineer?.apiKey || ''}
+                                    onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+                                      const val = e.target.value;
+                                      const currentProvider = settings.promptEngineer?.provider || 'gemini';
+                                      const newApiKeys = { ...(settings.promptEngineer?.apiKeys || {}), [currentProvider]: val };
+                                      updateSettings({ 
+                                        promptEngineer: { 
+                                          ...settings.promptEngineer, 
+                                          apiKey: val, 
+                                          apiKeys: newApiKeys 
+                                        } 
+                                      });
+                                    }}
+                                    className="w-full bg-slate-900 border border-amber-700/50 rounded p-2 text-sm text-slate-300 font-mono"
+                                    placeholder={settings.promptEngineer?.provider === 'nvidia' ? 'nvapi-...' : settings.promptEngineer?.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                                  />
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {(['ollama', 'lm-studio', 'other'].includes(settings.promptEngineer?.provider || '')) && (
                           <>
@@ -3502,12 +3803,50 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                           </>
                         )}
 
-                        {(['anthropic', 'openai', 'deepseek', 'qwen', 'kimi', 'openrouter', 'cometapi'].includes(settings.promptEngineer?.provider || '')) && (
-                          <div className="p-3 bg-amber-900/20 border border-amber-500/30 rounded text-xs text-amber-200">
-                            <p className="font-bold mb-1 flex items-center gap-2"><Cloud className="w-3 h-3" /> {(settings.promptEngineer?.provider || '').toUpperCase()} Cloud</p>
-                            <p className="text-[10px] text-slate-400">Solo necesitas la API Key. Se usará el modelo por defecto del proveedor.</p>
-                          </div>
-                        )}
+                        {(['gemini', 'anthropic', 'openai', 'deepseek', 'qwen', 'kimi', 'openrouter', 'cometapi', 'nvidia'].includes(settings.promptEngineer?.provider || '')) && (() => {
+                          const peProv = settings.promptEngineer?.provider || 'gemini';
+                          const peAuthMode = settings.promptEngineer?.authModes?.[peProv] || settings.promptEngineer?.authMode || 'api_key';
+                          const peApiKey = settings.promptEngineer?.apiKeys?.[peProv] || settings.promptEngineer?.apiKey || '';
+                          const peList = getMergedCloudModels(peProv, PREDEFINED_TEXT_MODELS);
+                          const peLiveCount = (dynamicCloudModels[peProv] || []).length;
+                          return (
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="block text-xs text-slate-500 uppercase">
+                                  Modelo ({peProv.toUpperCase()})
+                                  {peLiveCount > 0 && (
+                                    <span className="ml-2 text-[10px] text-emerald-400 normal-case font-semibold">
+                                      ● {peLiveCount} actuales
+                                    </span>
+                                  )}
+                                </label>
+                                {['gemini', 'anthropic', 'openai'].includes(peProv) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => refreshLiveCloudModels(peProv, peApiKey, peAuthMode)}
+                                    disabled={loadingLiveModels || checkingAgentAuth}
+                                    className="px-2 py-0.5 text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700 flex items-center gap-1"
+                                  >
+                                    <RefreshCw className={`w-3 h-3 ${(loadingLiveModels || checkingAgentAuth) ? 'animate-spin' : ''}`} />
+                                    Actualizar modelos
+                                  </button>
+                                )}
+                              </div>
+                              <select
+                                value={settings.promptEngineer?.model || peList[0] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => updateSettings({ promptEngineer: { ...settings.promptEngineer, model: e.target.value } })}
+                                className="w-full bg-slate-900 border border-amber-700/50 rounded p-2 text-sm text-slate-300 font-mono"
+                              >
+                                {peList.map((m) => (
+                                  <option key={m} value={m}>{m}</option>
+                                ))}
+                                {settings.promptEngineer?.model && !peList.includes(settings.promptEngineer.model) && (
+                                  <option value={settings.promptEngineer.model}>{settings.promptEngineer.model}</option>
+                                )}
+                              </select>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>
@@ -3581,31 +3920,52 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                  {/* API Key global — oculta para Ollama/LM-Studio/LLama-Server/OmniDeploy */}
-                  {settings.npcs?.provider !== 'ollama' && settings.npcs?.provider !== 'lm-studio' && settings.npcs?.provider !== 'llama-server' && (settings.npcs?.provider as string) !== 'omnideploy' && (
-                    <Tooltip id="settingsNpcsApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
-                        <input
-                          type="password"
-                          value={settings.npcs?.apiKeys?.[settings.npcs.provider] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                            updateNpcSettings({
-                              apiKey: e.target.value
-                            });
-                          }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono focus:border-sky-500 outline-none"
-                          placeholder={settings.npcs?.provider === 'nvidia' ? 'nvapi-...' : settings.npcs?.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
-                        />
-                        <p className="text-[10px] text-slate-600 mt-1">Si usas Gemini, deja esto vacío para usar la clave del sistema, o ingresa una propia.</p>
-                      </div>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const npcProv = settings.npcs?.provider || 'gemini';
+                    const npcAuthMode =
+                      settings.npcs?.authModes?.[npcProv] ||
+                      settings.npcs?.authMode ||
+                      'api_key';
+                    return (
+                      <>
+                        {renderSubscriptionAuthBar(npcProv, npcAuthMode, (mode) => {
+                          updateNpcSettings({
+                            authMode: mode,
+                            authModes: {
+                              ...(settings.npcs?.authModes || {}),
+                              [npcProv]: mode,
+                            },
+                          });
+                        })}
+
+                        {/* API Key global — oculta para Ollama/LM-Studio/LLama-Server/OmniDeploy o Login Auth/MCP */}
+                        {npcAuthMode === 'api_key' && settings.npcs?.provider !== 'ollama' && settings.npcs?.provider !== 'lm-studio' && settings.npcs?.provider !== 'llama-server' && (settings.npcs?.provider as string) !== 'omnideploy' && (
+                          <Tooltip id="settingsNpcsApiKey" showTooltips={showTooltips} className="block">
+                            <div>
+                              <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
+                              <input
+                                type="password"
+                                value={settings.npcs?.apiKeys?.[settings.npcs.provider] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                  updateNpcSettings({
+                                    apiKey: e.target.value
+                                  });
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono focus:border-sky-500 outline-none"
+                                placeholder={settings.npcs?.provider === 'nvidia' ? 'nvapi-...' : settings.npcs?.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                              />
+                              <p className="text-[10px] text-slate-600 mt-1">Si usas Gemini, deja esto vacío para usar la clave del sistema, o ingresa una propia.</p>
+                            </div>
+                          </Tooltip>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* Cloud providers (Gemini/Anthropic/OpenAI/DeepSeek/Qwen/Kimi/OpenRouter/CometAPI/NVIDIA): model selection */}
                   {['gemini', 'anthropic', 'openai', 'deepseek', 'qwen', 'kimi', 'openrouter', 'cometapi', 'nvidia'].includes(settings.npcs?.provider || '') && (() => {
                     const provider = settings.npcs?.provider || 'gemini';
-                    const predefined = PREDEFINED_NPC_MODELS[provider] || [];
+                    const predefined = getMergedCloudModels(provider, PREDEFINED_NPC_MODELS);
                     const fetched = fetchedNpcCloudModels[provider] || [];
                     
                     const allModels = Array.from(new Set([...predefined, ...fetched]));
@@ -3906,31 +4266,52 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                  {/* API Key global — oculta para Ollama/LM-Studio/LLama-Server/OmniDeploy */}
-                  {settings.code?.provider !== 'ollama' && settings.code?.provider !== 'lm-studio' && settings.code?.provider !== 'llama-server' && (settings.code?.provider as string) !== 'omnideploy' && (
-                    <Tooltip id="settingsCodeApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
-                        <input
-                          type="password"
-                          value={settings.code?.apiKeys?.[settings.code.provider] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                            updateCodeSettings({
-                              apiKey: e.target.value
-                            });
-                          }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono focus:border-emerald-500 outline-none"
-                          placeholder={settings.code?.provider === 'nvidia' ? 'nvapi-...' : settings.code?.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
-                        />
-                        <p className="text-[10px] text-slate-600 mt-1">Si usas Gemini, deja esto vacío para usar la clave del sistema, o ingresa una propia.</p>
-                      </div>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const codeProv = settings.code?.provider || 'gemini';
+                    const codeAuthMode =
+                      settings.code?.authModes?.[codeProv] ||
+                      settings.code?.authMode ||
+                      'api_key';
+                    return (
+                      <>
+                        {renderSubscriptionAuthBar(codeProv, codeAuthMode, (mode) => {
+                          updateCodeSettings({
+                            authMode: mode,
+                            authModes: {
+                              ...(settings.code?.authModes || {}),
+                              [codeProv]: mode,
+                            },
+                          });
+                        })}
+
+                        {/* API Key global — oculta para Ollama/LM-Studio/LLama-Server/OmniDeploy o Login Auth/MCP */}
+                        {codeAuthMode === 'api_key' && settings.code?.provider !== 'ollama' && settings.code?.provider !== 'lm-studio' && settings.code?.provider !== 'llama-server' && (settings.code?.provider as string) !== 'omnideploy' && (
+                          <Tooltip id="settingsCodeApiKey" showTooltips={showTooltips} className="block">
+                            <div>
+                              <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
+                              <input
+                                type="password"
+                                value={settings.code?.apiKeys?.[settings.code.provider] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                  updateCodeSettings({
+                                    apiKey: e.target.value
+                                  });
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono focus:border-emerald-500 outline-none"
+                                placeholder={settings.code?.provider === 'nvidia' ? 'nvapi-...' : settings.code?.provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                              />
+                              <p className="text-[10px] text-slate-600 mt-1">Si usas Gemini, deja esto vacío para usar la clave del sistema, o ingresa una propia.</p>
+                            </div>
+                          </Tooltip>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* Cloud providers: model configuration */}
                   {['gemini', 'anthropic', 'openai', 'deepseek', 'qwen', 'kimi', 'openrouter', 'cometapi', 'nvidia'].includes(settings.code?.provider || '') && (() => {
                     const provider = settings.code?.provider || 'gemini';
-                    const predefined = PREDEFINED_CODE_MODELS[provider] || [];
+                    const predefined = getMergedCloudModels(provider, PREDEFINED_CODE_MODELS);
                     const fetched = fetchedCodeCloudModels[provider] || [];
                     
                     const allModels = Array.from(new Set([...predefined, ...fetched]));
@@ -4392,7 +4773,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label className="flex items-center justify-between mb-4 cursor-pointer">
                     <span className="font-bold text-slate-200">Generación de Imágenes</span>
                     <div className="flex bg-slate-900 p-1 rounded-lg border border-slate-800 flex-wrap gap-1">
-                      {['gemini', 'openai', 'midjourney-api', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111', 'ollama', 'lm-studio', 'other'].map((p) => (
+                      {['gemini', 'anthropic', 'openai', 'midjourney-api', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111', 'ollama', 'lm-studio', 'other'].map((p) => (
                         <button
                           key={p}
                           onClick={() => updateImageSettings({ provider: p as any })}
@@ -4406,25 +4787,44 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </Tooltip>
 
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                  {/* API Key (Cloud Providers) */}
-                  {(['gemini', 'openai', 'midjourney-api', 'other'].includes(settings.image.provider)) && (
-                    <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
-                        <input
-                          type="password"
-                          value={settings.image.apiKeys?.[settings.image.provider] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                            updateImageSettings({
-                              apiKey: e.target.value
-                            });
-                          }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
-                          placeholder="sk-..."
-                        />
-                      </div>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const imgProv = settings.image.provider;
+                    const imgAuthMode = settings.image.authModes?.[imgProv] || settings.image.authMode || 'api_key';
+                    return (
+                      <>
+                        {renderSubscriptionAuthBar(imgProv, imgAuthMode, (mode) => {
+                          updateImageSettings({
+                            authMode: mode,
+                            authModes: { ...(settings.image.authModes || {}), [imgProv]: mode },
+                          });
+                        })}
+                        {(imgProv === 'anthropic' || (['gemini', 'openai'].includes(imgProv) && imgAuthMode !== 'api_key')) && (
+                          <p className="text-[10px] text-cyan-300/90 bg-cyan-950/30 border border-cyan-800/40 rounded px-2.5 py-1.5">
+                            Modo inteligente: si ComfyUI local está encendido lo orquesta automáticamente; si no, genera ilustración SVG vectorial convertida a PNG.
+                          </p>
+                        )}
+                        {/* API Key (Cloud Providers) */}
+                        {(imgAuthMode === 'api_key' || !['gemini', 'openai', 'anthropic'].includes(imgProv)) && ['gemini', 'anthropic', 'openai', 'midjourney-api', 'other'].includes(imgProv) && (
+                          <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
+                            <div>
+                              <label className="block text-xs text-slate-500 uppercase mb-1">API Key ({imgProv.toUpperCase()})</label>
+                              <input
+                                type="password"
+                                value={settings.image.apiKeys?.[settings.image.provider] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                  updateImageSettings({
+                                    apiKey: e.target.value
+                                  });
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
+                                placeholder={imgProv === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                              />
+                            </div>
+                          </Tooltip>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* ComfyDeploy Image Settings */}
                   {settings.image.provider === 'comfydeploy' && (
@@ -4723,7 +5123,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label className="flex items-center justify-between mb-4 cursor-pointer">
                     <span className="font-bold text-slate-200">Generación de Animación (Video)</span>
                     <div className="flex bg-slate-900 p-1 rounded-lg border border-slate-800 flex-wrap gap-1">
-                      {['gemini', 'seedance', 'kling', 'openart', 'youart', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111', 'ollama', 'llama-server', 'lm-studio', 'other'].map((p) => (
+                      {['gemini', 'openai', 'anthropic', 'seedance', 'kling', 'openart', 'youart', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111', 'ollama', 'llama-server', 'lm-studio', 'other'].map((p) => (
                         <button
                           key={p}
                           onClick={() => {
@@ -4751,25 +5151,44 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </Tooltip>
 
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                  {/* API Key (Cloud Providers) */}
-                  {(['gemini', 'seedance', 'kling', 'openart', 'youart', 'other'].includes(settings.video.provider)) && (
-                    <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key (Opcional)</label>
-                        <input
-                          type="password"
-                          value={settings.video.apiKeys?.[settings.video.provider] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                            updateVideoSettings({
-                              apiKey: e.target.value
-                            });
-                          }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
-                          placeholder="sk-..."
-                        />
-                      </div>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const vidProv = settings.video.provider;
+                    const vidAuthMode = settings.video.authModes?.[vidProv] || settings.video.authMode || 'api_key';
+                    return (
+                      <>
+                        {renderSubscriptionAuthBar(vidProv, vidAuthMode, (mode) => {
+                          updateVideoSettings({
+                            authMode: mode,
+                            authModes: { ...(settings.video.authModes || {}), [vidProv]: mode },
+                          });
+                        })}
+                        {(vidProv === 'anthropic' || (['gemini', 'openai'].includes(vidProv) && vidAuthMode !== 'api_key')) && (
+                          <p className="text-[10px] text-purple-300/90 bg-purple-950/30 border border-purple-800/40 rounded px-2.5 py-1.5">
+                            Modo orquestador: refina la secuencia con tu sesión LLM y ejecuta el workflow de animación en ComfyUI local.
+                          </p>
+                        )}
+                        {/* API Key (Cloud Providers) */}
+                        {(vidAuthMode === 'api_key' || !['gemini', 'openai', 'anthropic'].includes(vidProv)) && ['gemini', 'openai', 'anthropic', 'seedance', 'kling', 'openart', 'youart', 'other'].includes(vidProv) && (
+                          <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
+                            <div>
+                              <label className="block text-xs text-slate-500 uppercase mb-1">API Key ({vidProv.toUpperCase()})</label>
+                              <input
+                                type="password"
+                                value={settings.video.apiKeys?.[settings.video.provider] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                  updateVideoSettings({
+                                    apiKey: e.target.value
+                                  });
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
+                                placeholder={vidProv === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                              />
+                            </div>
+                          </Tooltip>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* ComfyDeploy Video Settings */}
                   {settings.video.provider === 'comfydeploy' && (
@@ -5116,7 +5535,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="mb-4">
                     <label className="block text-xs text-slate-500 uppercase mb-2">Proveedor TTS</label>
                     <div className="flex flex-wrap gap-2 bg-slate-900 p-1 rounded-lg border border-slate-800">
-                      {['gemini', 'elevenlabs', 'suno', 'comfydeploy', 'omnideploy', 'comfyui', 'ollama', 'llama-server', 'lm-studio', 'local', 'other'].map((p) => (
+                      {['gemini', 'openai', 'anthropic', 'elevenlabs', 'suno', 'comfydeploy', 'omnideploy', 'comfyui', 'ollama', 'llama-server', 'lm-studio', 'local', 'other'].map((p) => (
                         <button
                           key={p}
                           onClick={() => {
@@ -5140,21 +5559,40 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </Tooltip>
 
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                  {/* GEMINI, ELEVENLABS & SUNO */}
-                  {(settings.audio.ttsProvider === 'gemini' || settings.audio.ttsProvider === 'elevenlabs' || settings.audio.ttsProvider === 'suno') && (
-                    <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key</label>
-                        <input
-                          type="password"
-                          value={settings.audio.apiKeys?.[settings.audio.ttsProvider] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateAudioSettings({ apiKey: e.target.value }, 'tts')}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
-                          placeholder="sk-..."
-                        />
-                      </div>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const ttsProv = settings.audio.ttsProvider;
+                    const ttsAuthMode = settings.audio.ttsAuthModes?.[ttsProv] || settings.audio.ttsAuthMode || 'api_key';
+                    return (
+                      <>
+                        {renderSubscriptionAuthBar(ttsProv, ttsAuthMode, (mode) => {
+                          updateAudioSettings({
+                            ttsAuthMode: mode,
+                            ttsAuthModes: { ...(settings.audio.ttsAuthModes || {}), [ttsProv]: mode },
+                          }, 'tts');
+                        })}
+                        {(ttsProv === 'anthropic' || (['gemini', 'openai'].includes(ttsProv) && ttsAuthMode !== 'api_key')) && (
+                          <p className="text-[10px] text-blue-300/90 bg-blue-950/30 border border-blue-800/40 rounded px-2.5 py-1.5">
+                            En modo Login Auth / MCP o Anthropic, la voz se sintetiza delegando a Edge TTS / ComfyUI local automáticamente.
+                          </p>
+                        )}
+                        {/* GEMINI, OPENAI, ANTHROPIC, ELEVENLABS & SUNO */}
+                        {(ttsAuthMode === 'api_key' || !['gemini', 'openai', 'anthropic'].includes(ttsProv)) && ['gemini', 'openai', 'anthropic', 'elevenlabs', 'suno'].includes(ttsProv) && (
+                          <Tooltip id="settingsTextApiKey" showTooltips={showTooltips} className="block">
+                            <div>
+                              <label className="block text-xs text-slate-500 uppercase mb-1">API Key ({ttsProv.toUpperCase()})</label>
+                              <input
+                                type="password"
+                                value={settings.audio.apiKeys?.[settings.audio.ttsProvider] || ''}
+                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateAudioSettings({ apiKey: e.target.value }, 'tts')}
+                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono"
+                                placeholder={ttsProv === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                              />
+                            </div>
+                          </Tooltip>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* ComfyDeploy TTS Settings */}
                   {settings.audio.ttsProvider === 'comfydeploy' && (
@@ -5552,7 +5990,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="mb-4">
                     <label className="block text-xs text-slate-500 uppercase mb-2">Proveedor Música</label>
                     <div className="flex flex-wrap gap-2 bg-slate-900 p-1 rounded-lg border border-slate-800">
-                      {['gemini', 'suno', 'udio', 'meta-audiocraft', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111', 'ollama', 'lm-studio', 'llama-server', 'local', 'other'].map((p) => (
+                      {['gemini', 'openai', 'anthropic', 'suno', 'udio', 'meta-audiocraft', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111', 'ollama', 'lm-studio', 'llama-server', 'local', 'other'].map((p) => (
                         <button
                           key={p}
                           onClick={() => updateAudioSettings({ musicProvider: p as any })}
@@ -5638,22 +6076,39 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                {settings.audio.musicProvider === 'gemini' && (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
-                    <Tooltip id="settingsAudioMusicGeminiApiKey" showTooltips={showTooltips} className="block">
-                      <div>
-                        <label className="block text-xs text-slate-500 uppercase mb-1">API Key de Gemini (Música/SFX)</label>
-                        <input
-                          type="password"
-                          value={settings.audio.apiKeys?.['gemini'] || ''}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateAudioSettings({ apiKey: e.target.value }, 'music')}
-                          className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono focus:border-amber-500 outline-none"
-                          placeholder="sk-..."
-                        />
-                      </div>
-                    </Tooltip>
-                  </div>
-                )}
+                {['gemini', 'openai', 'anthropic'].includes(settings.audio.musicProvider) && (() => {
+                  const musProv = settings.audio.musicProvider;
+                  const musAuthMode = settings.audio.musicAuthModes?.[musProv] || settings.audio.musicAuthMode || 'api_key';
+                  return (
+                    <div className="space-y-4 animate-in fade-in slide-in-from-top-2">
+                      {renderSubscriptionAuthBar(musProv, musAuthMode, (mode) => {
+                        updateAudioSettings({
+                          musicAuthMode: mode,
+                          musicAuthModes: { ...(settings.audio.musicAuthModes || {}), [musProv]: mode },
+                        }, 'music');
+                      })}
+                      {(musProv !== 'gemini' || musAuthMode !== 'api_key') && (
+                        <p className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-800/40 rounded px-2.5 py-1.5">
+                          Modo orquestador: usa tu sesión LLM para enriquecer el prompt sonoro y genera el audio mediante ComfyUI local.
+                        </p>
+                      )}
+                      {musAuthMode === 'api_key' && (
+                        <Tooltip id="settingsAudioMusicGeminiApiKey" showTooltips={showTooltips} className="block">
+                          <div>
+                            <label className="block text-xs text-slate-500 uppercase mb-1">API Key de {musProv.toUpperCase()} (Música/SFX)</label>
+                            <input
+                              type="password"
+                              value={settings.audio.apiKeys?.[musProv] || ''}
+                              onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateAudioSettings({ apiKey: e.target.value }, 'music')}
+                              className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-300 font-mono focus:border-amber-500 outline-none"
+                              placeholder={musProv === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                            />
+                          </div>
+                        </Tooltip>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* OmniDeploy: canales de Música y SFX en la GPU del proveedor.
                     Hermano del bloque de ComfyDeploy, no anidado dentro: van en
@@ -6226,18 +6681,56 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label className="flex items-center justify-between mb-4 cursor-pointer">
                     <span className="font-bold text-slate-200">Proveedor del Modelador 3D</span>
                     <div className="flex bg-slate-900 p-1 rounded-lg border border-slate-800 flex-wrap gap-1 font-bold">
-                      {(['tripo', 'meshy', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111'] as const).map((prov) => (
+                      {(['tripo', 'meshy', 'gemini', 'openai', 'anthropic', 'comfydeploy', 'omnideploy', 'comfyui', 'a1111'] as const).map((prov) => (
                         <button
                           key={prov}
                           onClick={() => updateThreeDSettings({ provider: prov })}
                           className={`px-3 py-1 text-xs rounded font-bold uppercase transition-all ${settings.threeD.provider === prov ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}
                         >
-                          {prov === 'tripo' ? 'Tripo 3D' : prov === 'meshy' ? 'Meshy' : prov === 'comfydeploy' ? 'ComfyDeploy' : prov === 'omnideploy' ? 'OmniDeploy (GPU remota)' : prov === 'comfyui' ? 'ComfyUI (Local)' : 'A1111 (Local)'}
+                          {prov === 'tripo' ? 'Tripo 3D' : prov === 'meshy' ? 'Meshy' : prov === 'comfydeploy' ? 'ComfyDeploy' : prov === 'omnideploy' ? 'OmniDeploy (GPU remota)' : prov === 'comfyui' ? 'ComfyUI (Local)' : prov === 'a1111' ? 'A1111 (Local)' : prov}
                         </button>
                       ))}
                     </div>
                   </label>
                 </Tooltip>
+
+                {/* Cloud LLM Providers for 3D (Procedural GLB / ComfyUI 3D Orchestrator) */}
+                {(['gemini', 'openai', 'anthropic'].includes(settings.threeD.provider)) && (() => {
+                  const tdProv = settings.threeD.provider;
+                  const tdAuthMode = settings.threeD.authModes?.[tdProv] || settings.threeD.authMode || 'api_key';
+                  return (
+                    <div className="space-y-4 pt-2 border-t border-slate-900">
+                      {renderSubscriptionAuthBar(tdProv, tdAuthMode, (mode) => {
+                        updateThreeDSettings({
+                          authMode: mode,
+                          authModes: { ...(settings.threeD.authModes || {}), [tdProv]: mode },
+                        });
+                      })}
+                      <p className="text-[10px] text-purple-300/90 bg-purple-950/30 border border-purple-800/40 rounded px-2.5 py-1.5">
+                        Generación 3D Inteligente: genera geometría procedural exportada a .GLB real en tiempo real (o dispara el workflow 3D de ComfyUI local si está configurado).
+                      </p>
+                      {tdAuthMode === 'api_key' && (
+                        <Tooltip id="settingsThreeDApiKey" showTooltips={showTooltips}>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 uppercase mb-1">
+                              API Key de {tdProv.toUpperCase()}
+                            </label>
+                            <input
+                              type="password"
+                              value={settings.threeD.apiKeys?.[tdProv] || settings.threeD.apiKey || ''}
+                              onChange={(e) => updateThreeDSettings({
+                                apiKey: e.target.value,
+                                apiKeys: { ...(settings.threeD.apiKeys || {}), [tdProv]: e.target.value },
+                              })}
+                              className="w-full bg-slate-900 border border-slate-800 rounded p-2 text-xs text-slate-300 font-mono"
+                              placeholder={tdProv === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
+                            />
+                          </div>
+                        </Tooltip>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Cloud Providers: Tripo 3D & Meshy */}
                 {(settings.threeD.provider === 'tripo' || settings.threeD.provider === 'meshy') && (
@@ -6657,7 +7150,33 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                           Usa directamente tu sesión OAuth activa en este equipo sin consumir créditos de API.
                         </p>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center bg-slate-900 p-0.5 rounded-lg border border-slate-700 gap-0.5" title="Nivel de permisos MCP para Claude, Codex y Gemini/Antigravity">
+                          {([
+                            { id: 'read_only', tag: '#1', label: 'Lectura' },
+                            { id: 'studio', tag: '#2', label: 'Estudio' },
+                            { id: 'full', tag: '#3', label: 'Total (54)' },
+                          ] as const).map((lvl) => {
+                            const active = (fenixConfig.mcpPermissionLevel || 'studio') === lvl.id;
+                            return (
+                              <button
+                                key={lvl.id}
+                                type="button"
+                                onClick={() => {
+                                  updateFenixConfigField({ mcpPermissionLevel: lvl.id });
+                                  handleConnectAgentMcp(lvl.id);
+                                }}
+                                className={`px-2 py-1 rounded text-[10px] font-bold transition-all ${
+                                  active
+                                    ? 'bg-emerald-600 text-white shadow'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {lvl.tag} {lvl.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                         <button
                           type="button"
                           onClick={refreshAgentAuthStatus}
@@ -6668,7 +7187,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={handleConnectAgentMcp}
+                          onClick={() => handleConnectAgentMcp()}
                           disabled={mcpConnecting}
                           className="px-2.5 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-bold"
                         >
@@ -6716,28 +7235,34 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
 
                     {fenixConfig.provider === 'claude-cli' && (
-                      <div>
-                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Modelo Claude (opcional, vacío = por defecto de tu cuenta)</label>
-                        <input
-                          type="text"
+                      <div className="space-y-1.5">
+                        <label className="block text-[10px] text-slate-400 uppercase">Modelo Claude (opcional, vacío = por defecto de tu cuenta)</label>
+                        <select
                           value={fenixConfig.claudeCliModel || ''}
                           onChange={(e) => updateFenixConfigField({ claudeCliModel: e.target.value })}
-                          placeholder="sonnet / opus / claude-sonnet-4-6"
-                          className="w-full bg-slate-900 border border-slate-700 px-3 py-1.5 rounded text-slate-200"
-                        />
+                          className="w-full bg-slate-900 border border-slate-700 px-3 py-1.5 rounded text-slate-200 font-mono"
+                        >
+                          <option value="">Por defecto de tu cuenta</option>
+                          {getMergedCloudModels('anthropic', PREDEFINED_TEXT_MODELS).map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
                       </div>
                     )}
 
                     {fenixConfig.provider === 'codex-cli' && (
-                      <div>
-                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Modelo Codex / ChatGPT (opcional, vacío = por defecto de tu cuenta)</label>
-                        <input
-                          type="text"
+                      <div className="space-y-1.5">
+                        <label className="block text-[10px] text-slate-400 uppercase">Modelo Codex / ChatGPT (opcional, vacío = por defecto de tu cuenta)</label>
+                        <select
                           value={fenixConfig.codexCliModel || ''}
                           onChange={(e) => updateFenixConfigField({ codexCliModel: e.target.value })}
-                          placeholder="gpt-5.4 / o4-mini"
-                          className="w-full bg-slate-900 border border-slate-700 px-3 py-1.5 rounded text-slate-200"
-                        />
+                          className="w-full bg-slate-900 border border-slate-700 px-3 py-1.5 rounded text-slate-200 font-mono"
+                        >
+                          <option value="">Por defecto de tu cuenta</option>
+                          {getMergedCloudModels('openai', PREDEFINED_TEXT_MODELS).map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
                       </div>
                     )}
 

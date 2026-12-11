@@ -12,6 +12,7 @@ import {
 } from '../constants/promptDirectives';
 import { ASPECT_OPTIONS, computeDimensions } from '../constants/imageSizing';
 import { REMBG_MODELS } from '../services/workflowRembg';
+import { syncAssetToEngine } from '../services/engineSyncService';
 import { summarizeMeta, type GenerationMeta } from '../services/generationMeta';
 import {
   SHEET_VIEWS,
@@ -682,6 +683,14 @@ const AssetGenerator: React.FC<AssetGeneratorProps> = ({ assets, setAssets, stat
       };
 
       setAssets(prev => [newAsset, ...prev]);
+
+      syncAssetToEngine({
+        kind: mode === 'sprite' ? 'sprite' : 'world',
+        name: currentName,
+        dataUrlOrBase64: imageUrl,
+        extension: 'png',
+        style: selectedStyle,
+      }).catch(() => {});
 
       const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
       if (invokeFn) {

@@ -1,4 +1,5 @@
 import { ProjectData } from '../types';
+import { buildProceduralGlbDataUrl } from '../utils/proceduralGlb';
 import { translatePrompt } from '../constants/glossary';
 import { computeDimensions, findAspect, isEmptyImageLatent } from '../constants/imageSizing';
 import { describePose, directPosePrompt } from '../constants/poseDirectives';
@@ -199,6 +200,177 @@ export function formatComfyError(data: any): string {
 }
 
 // Text & Narrative
+const resolveTextAuthMode = (
+  cfg: { authMode?: string; authModes?: Record<string, string> } | undefined,
+  provider: string
+): 'api_key' | 'oauth' | 'mcp' => {
+  const raw = cfg?.authModes?.[provider] || cfg?.authMode || 'api_key';
+  if (raw === 'oauth' || raw === 'mcp') return raw;
+  return 'api_key';
+};
+
+const runTextViaAuthOrMcp = async (
+  provider: string,
+  authMode: 'oauth' | 'mcp',
+  prompt: string,
+  systemPrompt: string,
+  model?: string
+): Promise<string> => {
+  const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+  if (!invokeFn) {
+    throw new Error(
+      `El modo ${authMode === 'mcp' ? 'MCP' : 'Login Auth (OAuth)'} para "${provider}" requiere la aplicación de escritorio Omni-IA Game.`
+    );
+  }
+  const cliProvider =
+    provider === 'anthropic'
+      ? 'claude-cli'
+      : provider === 'openai'
+      ? 'codex-cli'
+      : authMode === 'mcp'
+      ? 'antigravity-cli'
+      : 'gemini-cli';
+
+  const res = await invokeFn('run_agent_cli_prompt', {
+    provider: cliProvider,
+    systemPrompt: systemPrompt || '',
+    prompt,
+    model: model?.trim() ? model.trim() : null,
+  });
+  return String(res || '').trim();
+};
+
+const callLlmWithSectionConfig = async (
+  provider: string,
+  authMode: 'api_key' | 'oauth' | 'mcp',
+  apiKey: string | undefined,
+  prompt: string,
+  systemPrompt: string,
+  model?: string
+): Promise<string> => {
+  if (authMode !== 'api_key') {
+    return await runTextViaAuthOrMcp(provider, authMode, prompt, systemPrompt, model);
+  }
+  if (provider === 'gemini') {
+    return await geminiText(`${systemPrompt}\n\n${prompt}`, false, apiKey, model);
+  }
+  if (provider === 'anthropic') {
+    if (!apiKey) throw new Error('Se requiere API Key para Anthropic (o cambia a Login Auth).');
+    return await generateAnthropicCompletion(prompt, systemPrompt, apiKey, false, model);
+  }
+  if (provider === 'openai') {
+    if (!apiKey) throw new Error('Se requiere API Key para OpenAI (o cambia a Login Auth).');
+    return await generateOpenAICompletion(prompt, systemPrompt, apiKey, 'openai', false, model);
+  }
+  throw new Error(`Proveedor LLM no soportado: ${provider}`);
+};
+
+const rasterizeSvgToPngDataUrl = async (rawSvgText: string, width = 512, height = 512): Promise<string> => {
+  const match = rawSvgText.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) {
+    throw new Error('El modelo no devolvió un SVG válido.');
+  }
+  const svgStr = match[0];
+  const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(svgBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Error rasterizando SVG a PNG.'));
+      el.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D no disponible.');
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/png');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
+
+const isComfyUiOnline = async (baseUrl?: string): Promise<boolean> => {
+  const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+  const target = (baseUrl || 'http://127.0.0.1:8188').replace(/\/+$/, '');
+  if (invokeFn) {
+    return !!(await invokeFn('check_service_status', { url: target }).catch(() => false));
+  }
+  try {
+    const r = await fetch(`${target}/system_stats`);
+    return r.ok;
+  } catch {
+    return false;
+  }
+};
+
+export const fetchLiveProviderModels = async (
+  provider: string,
+  apiKey?: string
+): Promise<string[]> => {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey) return [];
+
+  const requestJson = async (url: string, headers: Record<string, string>) => {
+    const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+    if (invokeFn) {
+      const res: any = await invokeFn('proxy_request', {
+        method: 'GET',
+        url,
+        headers,
+        body: null,
+      });
+      if (res && typeof res.status === 'number' && res.status >= 200 && res.status < 300) {
+        return JSON.parse(res.body || '{}');
+      }
+      return null;
+    }
+    const resp = await fetch(url, { headers });
+    if (!resp.ok) return null;
+    return await resp.json();
+  };
+
+  try {
+    if (provider === 'gemini') {
+      const data = await requestJson(
+        `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(cleanKey)}`,
+        {}
+      );
+      const list = Array.isArray(data?.models) ? data.models : [];
+      return list
+        .filter((m: any) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m: any) => String(m.name || '').replace(/^models\//, '').trim())
+        .filter((id: string) => id.startsWith('gemini'));
+    }
+
+    if (provider === 'anthropic') {
+      const data = await requestJson('https://api.anthropic.com/v1/models', {
+        'x-api-key': cleanKey,
+        'anthropic-version': '2023-06-01',
+      });
+      const list = Array.isArray(data?.data) ? data.data : [];
+      return list.map((m: any) => String(m.id || '').trim()).filter(Boolean);
+    }
+
+    if (provider === 'openai') {
+      const data = await requestJson('https://api.openai.com/v1/models', {
+        Authorization: `Bearer ${cleanKey}`,
+      });
+      const list = Array.isArray(data?.data) ? data.data : [];
+      return list
+        .map((m: any) => String(m.id || '').trim())
+        .filter((id: string) => /^(gpt-|o[134]-|o[134]$|codex|chatgpt)/i.test(id))
+        .sort()
+        .reverse();
+    }
+  } catch (e) {
+    console.warn(`[Models] No se pudieron listar modelos en vivo para ${provider}:`, e);
+  }
+  return [];
+};
+
 export const generateText = async (
   prompt: string,
   settings?: ProjectData['apiSettings'],
@@ -265,6 +437,17 @@ export const generateText = async (
       useCodeSettings ? 'scripts' : useNpcsSettings ? 'npcs' : 'narrativa',
       signal,
       textConfig?.model || settings?.ollama?.model,
+    );
+  }
+
+  const authMode = resolveTextAuthMode(textConfig as any, provider);
+  if (authMode !== 'api_key' && (provider === 'gemini' || provider === 'anthropic' || provider === 'openai')) {
+    return await runTextViaAuthOrMcp(
+      provider,
+      authMode,
+      prompt,
+      isExpansion ? 'Expande y estructura la idea de juego de forma clara y detallada.' : '',
+      activeModel
     );
   }
 
@@ -903,6 +1086,50 @@ const generateImageRaw = async (
       undefined,
       referenceImageBase64
     );
+  }
+
+  const imgAuthMode = resolveTextAuthMode(settings?.image as any, provider);
+  if (
+    provider === 'anthropic' ||
+    ((provider === 'gemini' || provider === 'openai') && imgAuthMode !== 'api_key')
+  ) {
+    const comfyUrl = settings?.image?.baseUrls?.['comfyui'] || 'http://127.0.0.1:8188';
+    const hasWorkflow = !!(customWorkflowJson || settings?.image?.customWorkflow);
+    if (hasWorkflow && (await isComfyUiOnline(comfyUrl))) {
+      const refined = await callLlmWithSectionConfig(
+        provider,
+        imgAuthMode,
+        apiKey,
+        `Improve this ${mode} prompt in English (max 60 words, comma-separated tags, keep style "${style}" and action "${action}"): ${cleanPositivePrompt}`,
+        'Return ONLY the improved prompt text, no markdown.',
+        settings?.image?.model
+      );
+      return await generateLocalImage(
+        comfyUrl,
+        refined || cleanPositivePrompt,
+        cleanNegativePrompt,
+        512,
+        512,
+        undefined,
+        customWorkflowJson || settings?.image?.customWorkflow,
+        referenceImageBase64
+      );
+    }
+
+    const svgPrompt = `Create a clean, detailed, game-ready SVG illustration (512x512 viewBox="0 0 512 512") for:
+Subject: ${cleanPositivePrompt}
+Mode: ${mode === 'sprite' ? 'Isolated centered character/object sprite on transparent background (no background rect)' : 'Full scene background'}
+Art Style: ${style || 'Flat Vector'}
+Use rich layered <path>, <polygon>, <circle>, <linearGradient> elements. Return ONLY raw <svg ...>...</svg> markup.`;
+    const svgRaw = await callLlmWithSectionConfig(
+      provider,
+      imgAuthMode,
+      apiKey,
+      svgPrompt,
+      'You are a master 2D game vector/sprite artist. Output ONLY valid <svg viewBox="0 0 512 512">...</svg>.',
+      settings?.image?.model
+    );
+    return await rasterizeSvgToPngDataUrl(svgRaw, 1024, 1024);
   }
 
   if (provider === 'gemini') {
@@ -1689,6 +1916,42 @@ export const generateVideo = async (
       );
     }
 
+    const vidAuthMode = resolveTextAuthMode(settings?.video as any, provider);
+    if (
+      provider === 'anthropic' ||
+      provider === 'openai' ||
+      (provider === 'gemini' && vidAuthMode !== 'api_key')
+    ) {
+      const comfyUrl = settings?.video?.baseUrls?.['comfyui'] || settings?.video?.baseUrl || 'http://127.0.0.1:8188';
+      if (await isComfyUiOnline(comfyUrl)) {
+        const refined = await callLlmWithSectionConfig(
+          provider,
+          vidAuthMode,
+          apiKey,
+          `Refine this game animation prompt in English (concise motion tags, action "${action || 'motion'}"): ${prompt}`,
+          'Return ONLY the refined English prompt, no markdown.',
+          settings?.video?.model
+        );
+        return await generateLocalVideo(
+          comfyUrl,
+          refined || prompt,
+          undefined,
+          'comfyui',
+          initImageBase64,
+          settings?.video?.workflowId,
+          negativePrompt,
+          customWorkflowJson,
+          settings?.video?.promptNode,
+          settings?.video?.negativeNode,
+          settings?.video?.imageNode,
+          settings?.video?.model
+        );
+      }
+      throw new Error(
+        `Para animar con ${provider.toUpperCase()} (${vidAuthMode}), enciende ComfyUI local con un workflow de video, o usa Gemini Veo con API Key.`
+      );
+    }
+
     if (provider === 'gemini') {
       return await geminiVideo(prompt, initImageBase64, '16:9', apiKey);
     }
@@ -1828,6 +2091,76 @@ export const generateTTS = async (
     );
     const response = await fetch(resultUrl);
     const blob = await response.blob();
+    const b64 = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve((reader.result as string).split(',')[1]);
+      reader.readAsDataURL(blob);
+    });
+    return { data: b64, mimeType: 'audio/wav' };
+  }
+
+  const ttsAuthMode = resolveTextAuthMode(
+    { authMode: settings?.audio?.ttsAuthMode, authModes: settings?.audio?.ttsAuthModes },
+    provider
+  );
+
+  if (provider === 'openai' && ttsAuthMode === 'api_key') {
+    if (!apiKey) throw new Error('Se requiere API Key para OpenAI TTS (o cambia a Login Auth).');
+    const openAiVoiceMap: Record<string, string> = {
+      'Heroic Male': 'onyx',
+      'Heroic Female': 'nova',
+      'Villainous Dark': 'onyx',
+      'Wise Elder': 'echo',
+      'Young Adventurer': 'fable',
+      'Mystical Entity': 'shimmer',
+      'Robot/AI': 'alloy',
+      'Normal Female': 'nova',
+      'Normal Male': 'echo',
+    };
+    const model = settings?.audio?.ttsModel || 'tts-1';
+    const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+    const body = JSON.stringify({
+      model,
+      input: processedText,
+      voice: openAiVoiceMap[voice] || 'alloy',
+      response_format: 'mp3',
+    });
+    if (invokeFn) {
+      const res: any = await invokeFn('proxy_request', {
+        method: 'POST',
+        url: 'https://api.openai.com/v1/audio/speech',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      });
+      if (!res || res.status < 200 || res.status >= 300) {
+        throw new Error(`OpenAI TTS falló (${res?.status}): ${res?.body || ''}`);
+      }
+      const b64 = res.body_base64 || btoa(unescape(encodeURIComponent(res.body || '')));
+      return { data: b64, mimeType: 'audio/mp3' };
+    }
+    const resp = await fetch('https://api.openai.com/v1/audio/speech', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body,
+    });
+    if (!resp.ok) throw new Error(`OpenAI TTS falló (${resp.status})`);
+    const ab = await resp.arrayBuffer();
+    const b64 = btoa(new Uint8Array(ab).reduce((acc, b) => acc + String.fromCharCode(b), ''));
+    return { data: b64, mimeType: 'audio/mp3' };
+  }
+
+  if (
+    provider === 'anthropic' ||
+    ((provider === 'gemini' || provider === 'openai') && ttsAuthMode !== 'api_key')
+  ) {
+    const selectedMap = lang === 'ES' ? (useSpainSpanish ? VOICE_MAP_ES_ES : VOICE_MAP_ES_MX) : VOICE_MAP_EN;
+    const edgeVoice = selectedMap[voice]?.local || 'es-MX-JorgeNeural';
+    const resultUrl = await generateLocalTTS('http://localhost:5000/api/tts', processedText, edgeVoice, '', 'local');
+    const resp = await fetch(resultUrl);
+    const blob = await resp.blob();
     const b64 = await new Promise<string>((resolve) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve((reader.result as string).split(',')[1]);
@@ -2276,6 +2609,45 @@ export const generateAtmosphere = async (
       prompt,
       cdApiKey,
       'comfydeploy'
+    );
+  }
+
+  const musAuthMode = resolveTextAuthMode(
+    { authMode: settings?.audio?.musicAuthMode, authModes: settings?.audio?.musicAuthModes },
+    provider
+  );
+
+  if (
+    provider === 'anthropic' ||
+    provider === 'openai' ||
+    (provider === 'gemini' && musAuthMode !== 'api_key')
+  ) {
+    const customWorkflowJson = isSfx ? settings?.audio?.sfxCustomWorkflow : settings?.audio?.musicCustomWorkflow;
+    if (!customWorkflowJson || !(await isComfyUiOnline(baseUrl))) {
+      throw new Error(
+        `Para generar ${isSfx ? 'SFX' : 'música'} con ${provider.toUpperCase()} (${musAuthMode}), enciende ComfyUI y carga un Workflow JSON de audio, o usa Gemini con API Key.`
+      );
+    }
+    const enrichedPrompt = await callLlmWithSectionConfig(
+      provider,
+      musAuthMode,
+      apiKey,
+      `Refine this game ${isSfx ? 'SFX' : 'music'} prompt in English (instruments/acoustics, mood, concise): ${prompt}`,
+      'Return ONLY the refined English audio prompt, no markdown.',
+      settings?.audio?.musicModel
+    );
+    return await generateAtmosphere(
+      enrichedPrompt || prompt,
+      {
+        ...settings,
+        audio: {
+          ...(settings?.audio || {}),
+          musicProvider: 'comfyui',
+        } as any,
+      } as ProjectData['apiSettings'],
+      isSfx,
+      durationSeconds,
+      options
     );
   }
 
@@ -3368,7 +3740,10 @@ Generate the professional prompts in JSON format:`;
   // Determine which provider to use
   const useText = pe.useTextProvider;
   const activeTextProvider = settings?.text?.provider || (settings as any)?.provider || 'ollama';
-  const provider = useText ? activeTextProvider : (pe.provider && pe.provider !== 'gemini' ? pe.provider : activeTextProvider);
+  const provider = useText ? activeTextProvider : (pe.provider || activeTextProvider);
+  const peAuthMode = useText
+    ? resolveTextAuthMode(settings?.text as any, provider)
+    : resolveTextAuthMode(pe as any, provider);
   const apiKey = useText 
     ? (settings?.text?.apiKeys?.[provider] || settings?.text?.apiKey || settings?.ollama?.apiKey || (settings as any)?.geminiApiKey) 
     : (settings?.text?.apiKeys?.[provider] || pe.apiKeys?.[provider] || pe.apiKey || settings?.text?.apiKey || (settings as any)?.geminiApiKey);
@@ -3430,6 +3805,11 @@ Generate the professional prompts in JSON format:`;
         signal,
         model || settings?.text?.model,
       );
+    } else if (
+      peAuthMode !== 'api_key' &&
+      (provider === 'gemini' || provider === 'anthropic' || provider === 'openai')
+    ) {
+      rawResponse = await runTextViaAuthOrMcp(provider, peAuthMode, userMessage, systemPrompt, model);
     } else if (provider === 'gemini') {
       rawResponse = await geminiText(`${systemPrompt}\n\n${userMessage}`, false, apiKey, model, signal);
     } else if (provider === 'ollama' || provider === 'lm-studio' || (provider as string) === 'local') {
@@ -3658,6 +4038,48 @@ export const generate3DModel = async (
   const model = settings?.threeD?.model || 'tripo-v2.0';
 
   const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+
+  if (provider === 'gemini' || provider === 'openai' || provider === 'anthropic') {
+    const tdAuthMode = resolveTextAuthMode(settings?.threeD as any, provider);
+    const comfyUrl = settings?.threeD?.baseUrl || 'http://127.0.0.1:8188';
+    if (settings?.threeD?.customWorkflow && (await isComfyUiOnline(comfyUrl))) {
+      const resPayload = await generateLocal3DModel(
+        comfyUrl,
+        prompt,
+        undefined,
+        'comfyui',
+        initImageBase64,
+        negativePrompt,
+        '3d',
+        settings?.threeD?.promptNode,
+        settings?.threeD?.negativeNode,
+        settings?.threeD?.imageNode,
+        seedToPass
+      );
+      const parsed = JSON.parse(resPayload);
+      return { modelUrl: parsed.modelUrl, modelType: parsed.modelType || 'glb' };
+    }
+
+    const primPrompt = `Design a procedural 3D game asset composed of 4 to 24 geometric primitives for: "${prompt}".
+Return ONLY a raw JSON array (no markdown) of objects with:
+{"shape":"box"|"cylinder"|"cone"|"sphere","position":[x,y,z],"rotation":[rx,ry,rz],"scale":[sx,sy,sz],"color":"#RRGGBB","metallic":0.2,"roughness":0.6}
+Keep coordinates centered near [0,0,0] and realistic proportions.`;
+    const rawJson = await callLlmWithSectionConfig(
+      provider,
+      tdAuthMode,
+      apiKey,
+      primPrompt,
+      'You are a 3D procedural geometry architect. Output ONLY a valid JSON array of primitives.',
+      settings?.threeD?.model
+    );
+    const cleaned = rawJson.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+    const parsedPrims = robustJSONParse(cleaned);
+    const list = Array.isArray(parsedPrims) ? parsedPrims : [];
+    return {
+      modelUrl: buildProceduralGlbDataUrl(list),
+      modelType: 'glb',
+    };
+  }
 
   if (provider === 'comfyui' || provider === 'a1111') {
     const resPayload = await generateLocal3DModel(

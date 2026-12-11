@@ -302,6 +302,8 @@ export interface ProjectData {
       /** OmniDeploy: el texto se genera con el Ollama del proveedor. */
       omniDeployApiKey?: string;
       omniDeployDeploymentId?: string;
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     npcs: {
       provider: 'gemini' | 'ollama' | 'lm-studio' | 'llama-server' | 'omnideploy' | 'anthropic' | 'openai' | 'deepseek' | 'qwen' | 'kimi' | 'openrouter' | 'cometapi' | 'nvidia' | 'other';
@@ -314,9 +316,11 @@ export interface ProjectData {
       /** OmniDeploy: el texto se genera con el Ollama del proveedor. */
       omniDeployApiKey?: string;
       omniDeployDeploymentId?: string;
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     image: {
-      provider: 'gemini' | 'comfyui' | 'a1111' | 'ollama' | 'lm-studio' | 'openai' | 'midjourney-api' | 'comfydeploy' | 'omnideploy' | 'other';
+      provider: 'gemini' | 'anthropic' | 'comfyui' | 'a1111' | 'ollama' | 'lm-studio' | 'openai' | 'midjourney-api' | 'comfydeploy' | 'omnideploy' | 'other';
       baseUrl: string;
       baseUrls?: { [provider: string]: string };
       model: string;
@@ -333,6 +337,8 @@ export interface ProjectData {
       customWorkflow?: string;
       apiKeys?: { [provider: string]: string };
       models?: { [provider: string]: string };
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     worldWorkflows?: {
       a: {
@@ -379,7 +385,7 @@ export interface ProjectData {
       };
     };
     video: {
-      provider: 'gemini' | 'comfyui' | 'a1111' | 'ollama' | 'llama-server' | 'lm-studio' | 'seedance' | 'kling' | 'openart' | 'youart' | 'comfydeploy' | 'omnideploy' | 'other';
+      provider: 'gemini' | 'openai' | 'anthropic' | 'comfyui' | 'a1111' | 'ollama' | 'llama-server' | 'lm-studio' | 'seedance' | 'kling' | 'openart' | 'youart' | 'comfydeploy' | 'omnideploy' | 'other';
       baseUrl: string;
       baseUrls?: { [provider: string]: string };
       model?: string;
@@ -400,9 +406,11 @@ export interface ProjectData {
       useAdvancedPipeline?: boolean;
       apiKeys?: { [provider: string]: string };
       models?: { [provider: string]: string };
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     audio: {
-      ttsProvider: 'gemini' | 'ollama' | 'llama-server' | 'lm-studio' | 'comfyui' | 'elevenlabs' | 'suno' | 'local' | 'comfydeploy' | 'omnideploy' | 'other';
+      ttsProvider: 'gemini' | 'openai' | 'anthropic' | 'ollama' | 'llama-server' | 'lm-studio' | 'comfyui' | 'elevenlabs' | 'suno' | 'local' | 'comfydeploy' | 'omnideploy' | 'other';
       ttsUrl: string;
       ttsUrls?: { [provider: string]: string };
       ttsModel: string;
@@ -417,7 +425,7 @@ export interface ProjectData {
 
       ttsOmniDeployDeploymentId?: string;
  
-      musicProvider: 'gemini' | 'comfyui' | 'a1111' | 'ollama' | 'llama-server' | 'lm-studio' | 'suno' | 'udio' | 'meta-audiocraft' | 'local' | 'comfydeploy' | 'omnideploy' | 'other';
+      musicProvider: 'gemini' | 'openai' | 'anthropic' | 'comfyui' | 'a1111' | 'ollama' | 'llama-server' | 'lm-studio' | 'suno' | 'udio' | 'meta-audiocraft' | 'local' | 'comfydeploy' | 'omnideploy' | 'other';
       musicUrl: string;
       musicUrls?: { [provider: string]: string };
       musicModel: string;
@@ -449,9 +457,13 @@ export interface ProjectData {
       ttsModels?: { [provider: string]: string };
       musicModels?: { [provider: string]: string };
       sfxModels?: { [provider: string]: string };
+      ttsAuthMode?: 'api_key' | 'oauth' | 'mcp';
+      ttsAuthModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
+      musicAuthMode?: 'api_key' | 'oauth' | 'mcp';
+      musicAuthModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     threeD: {
-      provider: 'tripo' | 'meshy' | 'comfydeploy' | 'omnideploy' | 'comfyui' | 'a1111';
+      provider: 'tripo' | 'meshy' | 'gemini' | 'openai' | 'anthropic' | 'comfydeploy' | 'omnideploy' | 'comfyui' | 'a1111';
       baseUrl: string;
       baseUrls?: { [provider: string]: string };
       apiKey: string;
@@ -471,6 +483,8 @@ export interface ProjectData {
       omniDeployApiKey?: string;
       omniDeployDeploymentId?: string;
       apiKeys?: { [provider: string]: string };
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     code: {
       provider: 'gemini' | 'ollama' | 'lm-studio' | 'llama-server' | 'omnideploy' | 'anthropic' | 'openai' | 'deepseek' | 'qwen' | 'kimi' | 'openrouter' | 'cometapi' | 'nvidia' | 'other';
@@ -483,6 +497,8 @@ export interface ProjectData {
       /** OmniDeploy: el texto se genera con el Ollama del proveedor. */
       omniDeployApiKey?: string;
       omniDeployDeploymentId?: string;
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     promptEngineer: {
       enabled: boolean;
@@ -497,6 +513,8 @@ export interface ProjectData {
       models?: { [provider: string]: string };
       apiKey?: string;
       apiKeys?: { [provider: string]: string };
+      authMode?: 'api_key' | 'oauth' | 'mcp';
+      authModes?: { [provider: string]: 'api_key' | 'oauth' | 'mcp' };
     };
     llamaCpp?: {
       baseUrl?: string;
@@ -633,6 +651,7 @@ export interface FenixAgentConfig {
   voiceName?: string;
   voiceSpeed: number;
   voicePitch: number;
+  mcpPermissionLevel?: 'read_only' | 'studio' | 'full';
   windowPosition: {
     x: number;
     y: number;
@@ -663,6 +682,7 @@ export const DEFAULT_FENIX_CONFIG: FenixAgentConfig = {
   llamaServerGgufPath: '',
   llamaServerPort: 8088,
   apiKeys: {},
+  mcpPermissionLevel: 'studio',
   voiceEnabled: true,
   speechToTextEnabled: true,
   ttsEngine: 'browser',

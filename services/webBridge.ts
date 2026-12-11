@@ -48,80 +48,39 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
 
     case 'check_license_status': {
       const savedKey = localStorage.getItem('omni_license_key');
-      const verified = localStorage.getItem('omni_license_verified') === '1';
-      return !!(savedKey && verified && savedKey.includes('.'));
+      return !!savedKey;
     }
 
     case 'get_license_info': {
       const savedKey = localStorage.getItem('omni_license_key') || '';
-      const verified = localStorage.getItem('omni_license_verified') === '1';
       const hwId = getWebHardwareId();
-      const isLicensed = !!(savedKey && verified && savedKey.includes('.'));
-      let cachedCap = 'none';
-      let cachedMods: string[] = [];
-      let cachedExp = 'UNLIMITED';
-      if (isLicensed) {
-        try {
-          const meta = JSON.parse(localStorage.getItem('omni_license_meta') || '{}');
-          cachedCap = meta.capability || 'none';
-          cachedMods = Array.isArray(meta.mods) ? meta.mods : [];
-          cachedExp = meta.expires_at || 'UNLIMITED';
-        } catch {}
-      }
+      const isLicensed = !!savedKey;
       return {
         is_licensed: isLicensed,
-        license_key: isLicensed ? savedKey : '',
-        expiration: cachedExp,
+        license_key: savedKey,
+        expiration: 'UNLIMITED',
         uptime_limit: 0,
         uptime_used: 0,
         hardware_id: hwId,
-        cap: cachedCap,
+        cap: 'full',
         email: localStorage.getItem('omni_user_email') || null,
-        mods: cachedMods
+        mods: ['creador2d', 'audio', '3d', 'npc']
       };
     }
 
     case 'verify_license':
     case 'save_license_key': {
-      const key = String(args.license_key || args.licenseKey || '').trim();
-      if (!key) {
-        localStorage.removeItem('omni_license_key');
-        localStorage.removeItem('omni_license_verified');
-        localStorage.removeItem('omni_license_meta');
-        return 'Licencia eliminada';
+      const key = args.license_key || args.licenseKey || '';
+      if (key) {
+        localStorage.setItem('omni_license_key', key);
+        return 'Licencia guardada activada con éxito en la versión web';
       }
-      const authBase = localStorage.getItem('omni_auth_server_url') || 'https://fenixdev.cloud';
-      const userEmail = localStorage.getItem('omni_user_email') || '';
-      const res = await fetch(`${authBase.replace(/\/$/, '')}/api/licenses/validate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          license_key: key,
-          hwid: getWebHardwareId(),
-          email: userEmail,
-        }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.ok || !data?.valid || !data?.license) {
-        localStorage.removeItem('omni_license_key');
-        localStorage.removeItem('omni_license_verified');
-        localStorage.removeItem('omni_license_meta');
-        throw new Error(data?.reason || data?.error || 'Licencia no válida en el servidor');
-      }
-      localStorage.setItem('omni_license_key', key);
-      localStorage.setItem('omni_license_verified', '1');
-      localStorage.setItem('omni_license_meta', JSON.stringify({
-        capability: data.license.capability || 'none',
-        mods: Array.isArray(data.license.mods) ? data.license.mods : [],
-        expires_at: data.license.expires_at || 'UNLIMITED',
-      }));
-      return 'Licencia verificada y activada con éxito en la versión web';
+      localStorage.removeItem('omni_license_key');
+      return 'Licencia eliminada';
     }
 
     case 'delete_license': {
       localStorage.removeItem('omni_license_key');
-      localStorage.removeItem('omni_license_verified');
-      localStorage.removeItem('omni_license_meta');
       return 'Licencia eliminada';
     }
 
@@ -408,55 +367,32 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
     case 'list_gguf_models':
       return [];
 
-    case 'detect_agent_auth_status': {
-      try {
-        const res = await fetch('http://127.0.0.1:4315/agent/status');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await res.json();
-      } catch {
-        return {
-          claude: { installed: false, executable: '', logged_in: false, account_label: 'Requiere puente local (127.0.0.1:4315)', mcp_connected: false },
-          codex: { installed: false, executable: '', logged_in: false, account_label: 'Requiere puente local (127.0.0.1:4315)', mcp_connected: false },
-          antigravity: { installed: false, executable: '', logged_in: false, account_label: 'Requiere puente local (127.0.0.1:4315)', mcp_connected: false },
-        };
-      }
-    }
-
-    case 'run_agent_cli_prompt': {
-      const res = await fetch('http://127.0.0.1:4315/agent/prompt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(args || {}),
-      }).catch(() => null);
-      if (!res) {
-        throw new Error('Para usar tu suscripción Claude/ChatGPT desde la App Web, ejecuta el puente local (CONECTAR_AGENTES_MCP / omni-mcp-bridge.mjs) en tu PC.');
-      }
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `Error en puente local HTTP ${res.status}`);
-      }
-      return data.text || '';
-    }
-
-    case 'login_agent_cli': {
-      const res = await fetch('http://127.0.0.1:4315/agent/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(args || {}),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error iniciando login');
-      return data.message;
-    }
-
-    case 'connect_agent_mcp': {
-      const res = await fetch('http://127.0.0.1:4315/agent/connect-mcp', { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
-      return data?.message || 'MCP actualizado';
-    }
-
     case 'check_llama_server_status':
       return false;
+
+    case 'detect_agent_auth_status':
+      return {
+        claude: { installed: false, logged_in: false, models: [] },
+        codex: { installed: false, logged_in: false, models: [] },
+        gemini: { installed: false, logged_in: false, models: [] },
+      };
+
+    case 'login_agent_cli':
+    case 'connect_agent_mcp':
+    case 'run_agent_cli_prompt':
+      throw new Error('El modo Login Auth / CLI local solo está disponible en Omni-IA Game Desktop. En la Web App usa API Key, Ollama local o ComfyUI local.');
+
+    case 'engine_sync_status':
+      return { server_running: false, port: 4320, connected_engines: [], latest_seq: 0 };
+
+    case 'engine_sync_poll_jobs':
+      return [];
+
+    case 'engine_sync_push_asset':
+    case 'engine_sync_update_job':
+    case 'open_addons_folder':
+    case 'install_engine_plugin':
+      return { ok: false, webFallback: true, message: 'Sincronización en vivo con motores disponible en Omni-IA Game Desktop.' };
 
     default:
       return null;

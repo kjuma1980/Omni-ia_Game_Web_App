@@ -8,6 +8,7 @@ import { generateImage, generateVideo, refinePrompt } from '../services/aiProvid
 import { generateLocalImage, generateLocalVideo, safeImageSrc } from '../services/localService';
 import { ensureLibrary, loadSlots, resolveSlot, slotKeyForAnimation } from '../services/workflowLibrary';
 import PencilSparkleAnimation from './PencilSparkleAnimation';
+import { syncAssetToEngine } from '../services/engineSyncService';
 import {
   Activity,
   Loader2,
@@ -250,6 +251,15 @@ const ClassicAnimationStudio: React.FC<AnimationStudioProps> = ({ assets, state,
           frames: finalFrames,
           guideText: `¡Animación del workflow maestro generada con éxito para la acción ${selectedType}!\n- Los visualizadores de la derecha muestran el video MP4, spritesheet y frames individuales.`
         });
+        if (finalSheet || finalVideo) {
+          syncAssetToEngine({
+            kind: 'animation',
+            name: `${selectedType || 'Anim'}_Sheet`,
+            dataUrlOrBase64: finalSheet || finalVideo || undefined,
+            extension: finalSheet ? 'png' : 'mp4',
+            style: selectedStyle,
+          }).catch(() => {});
+        }
         
         setLoading(false);
         setVideoLoading(false);
@@ -413,6 +423,15 @@ const ClassicAnimationStudio: React.FC<AnimationStudioProps> = ({ assets, state,
         frames: finalFrames,
         guideText: `¡Animación completa generada con éxito!\n- Visualiza tu Keyframe estático, los frames individuales y el video en el panel derecho.`
       });
+      if (finalSheet || finalVideo) {
+        syncAssetToEngine({
+          kind: 'animation',
+          name: `${selectedType || 'Anim'}_Seq`,
+          dataUrlOrBase64: finalSheet || finalVideo || undefined,
+          extension: finalSheet ? 'png' : 'mp4',
+          style: selectedStyle,
+        }).catch(() => {});
+      }
 
     } catch (error: any) {
       console.error(error);

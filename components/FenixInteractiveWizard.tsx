@@ -50,6 +50,7 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
   // Normalizar la pestaña activa
   const mapTabToWizard = (tab: string): WizardTabType => {
     const upper = tab.toUpperCase();
+    if (upper === 'CREADOR2D' || upper === 'CREADOR 2D' || upper === 'WORLDFORGE2D') return 'CREADOR2D';
     if (upper === 'MUNDOS' || upper === 'WORLDFORGE' || upper === 'MUNDO') return 'MUNDOS';
     if (upper === 'ANIMACION' || upper === 'ANIMATION') return 'ANIMACION';
     if (upper === 'NARRATIVA' || upper === 'LORE' || upper === 'GDD') return 'NARRATIVA';
@@ -88,21 +89,23 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
     }
   }, [currentTab]);
 
-  const currentStep: WizardStepDefinition | undefined = schema.steps[currentStepIndex];
-  const isFinalReview = currentStepIndex >= schema.steps.length;
+  const visibleSteps = schema.steps.filter((s) => !s.showIf || s.showIf(formValues));
+  const currentStep: WizardStepDefinition | undefined = visibleSteps[currentStepIndex];
+  const isFinalReview = currentStepIndex >= visibleSteps.length;
 
   const handleFieldValueChange = (fieldId: string, val: any) => {
     setFormValues((prev) => ({ ...prev, [fieldId]: val }));
   };
 
   const handleSelectAndAdvance = (fieldId: string, val: any) => {
-    setFormValues((prev) => ({ ...prev, [fieldId]: val }));
-    // Auto-avance al siguiente paso
-    setCurrentStepIndex((prev) => prev + 1);
+    const nextValues = { ...formValues, [fieldId]: val };
+    setFormValues(nextValues);
+    const nextVisible = schema.steps.filter((s) => !s.showIf || s.showIf(nextValues));
+    setCurrentStepIndex((prev) => Math.min(prev + 1, nextVisible.length));
   };
 
   const handleNext = () => {
-    if (currentStepIndex < schema.steps.length) {
+    if (currentStepIndex < visibleSteps.length) {
       setCurrentStepIndex((prev) => prev + 1);
     }
   };
@@ -135,6 +138,7 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
     switch (tab) {
       case 'ASSETS': return <Palette className="w-4 h-4 text-amber-400" />;
       case 'MUNDOS': return <Globe className="w-4 h-4 text-emerald-400" />;
+      case 'CREADOR2D': return <Globe className="w-4 h-4 text-cyan-400" />;
       case 'ANIMACION': return <Film className="w-4 h-4 text-purple-400" />;
       case 'NARRATIVA': return <BookOpen className="w-4 h-4 text-cyan-400" />;
       case 'NPCS': return <Users className="w-4 h-4 text-blue-400" />;
@@ -158,7 +162,7 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
                 Asistente Interactivo: {schema.tabLabel}
               </span>
               <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded font-mono font-semibold">
-                {isFinalReview ? 'Listo para Crear' : `Paso ${currentStepIndex + 1} de ${schema.steps.length}`}
+                {isFinalReview ? 'Listo para Crear' : `Paso ${currentStepIndex + 1} de ${visibleSteps.length}`}
               </span>
             </div>
             <p className="text-[10px] text-slate-400">{schema.title}</p>
@@ -179,14 +183,14 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
         <div
           className="h-full bg-gradient-to-r from-amber-500 to-amber-300 transition-all duration-300"
           style={{
-            width: `${Math.min(100, ((currentStepIndex + 1) / schema.steps.length) * 100)}%`
+            width: `${Math.min(100, ((currentStepIndex + 1) / Math.max(1, visibleSteps.length)) * 100)}%`
           }}
         />
       </div>
 
       {/* RESUMEN DE RESPUESTAS DADAS (BREADCRUMBS CLICABLES) */}
       <div className="px-3 py-1.5 bg-slate-950/60 border-b border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[10px]">
-        {schema.steps.map((s, idx) => {
+        {visibleSteps.map((s, idx) => {
           const val = formValues[s.id];
           const isDone = idx < currentStepIndex;
           const isCurrent = idx === currentStepIndex;
@@ -265,6 +269,35 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
               </div>
             )}
 
+            {/* 1B. CAMPO TEXTAREA MULTILÍNEA */}
+            {currentStep.fieldType === 'textarea' && (
+              <textarea
+                rows={3}
+                value={formValues[currentStep.id] ?? ''}
+                onChange={(e) => handleFieldValueChange(currentStep.id, e.target.value)}
+                placeholder={currentStep.placeholder}
+                className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-2 text-xs text-amber-200 placeholder-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 font-mono resize-none"
+                autoFocus
+              />
+            )}
+
+            {/* 1C. CAMPO NUMÉRICO */}
+            {currentStep.fieldType === 'number' && (
+              <input
+                type="number"
+                min={currentStep.min}
+                max={currentStep.max}
+                step={currentStep.step ?? 1}
+                value={formValues[currentStep.id] ?? currentStep.defaultValue ?? 0}
+                onChange={(e) => handleFieldValueChange(currentStep.id, Number(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleNext();
+                }}
+                className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-2 text-xs text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 font-mono"
+                autoFocus
+              />
+            )}
+
             {/* 2. SELECTOR CATEGORIZADO DE ESTILOS ARTÍSTICOS (LOS 22 ESTILOS OFICIALES) */}
             {currentStep.fieldType === 'select-categories' && currentStep.categories && (
               <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
@@ -307,7 +340,7 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
 
             {/* 3. BOTONES / PÍLDORAS CLICABLES (RADIO PILLS) */}
             {currentStep.fieldType === 'radio-pills' && currentStep.options && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
                 {currentStep.options.map((opt) => {
                   const isSelected = formValues[currentStep.id] === opt.value;
                   return (
@@ -343,7 +376,7 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
               </div>
             )}
 
-            {/* 4. SWITCH (FONDO TRANSPARENTE VS CON FONDO) */}
+            {/* 4. SWITCH BOOLEANO GENÉRICO */}
             {currentStep.fieldType === 'switch' && currentStep.switchLabels && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
@@ -357,13 +390,13 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="font-bold text-xs text-emerald-400 flex items-center gap-1">
-                      ✨ Sin Fondo (Transparente)
+                      {currentStep.switchLabels.on}
                     </span>
                     {formValues[currentStep.id] !== false && <Check className="w-3.5 h-3.5 text-emerald-400" />}
                   </div>
-                  <p className="text-[10px] text-slate-400">
-                    Iluminación envolvente shadowless y fondo blanco puro para recorte perfecto sin sombras en el suelo.
-                  </p>
+                  {currentStep.switchDescriptions?.on && (
+                    <p className="text-[10px] text-slate-400">{currentStep.switchDescriptions.on}</p>
+                  )}
                 </button>
 
                 <button
@@ -377,13 +410,13 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="font-bold text-xs text-purple-400 flex items-center gap-1">
-                      🌄 Con Fondo (Escenario)
+                      {currentStep.switchLabels.off}
                     </span>
                     {formValues[currentStep.id] === false && <Check className="w-3.5 h-3.5 text-purple-400" />}
                   </div>
-                  <p className="text-[10px] text-slate-400">
-                    Ilustración completa con paisaje, suelo y ambiente integrado para arte conceptual o cinemáticas.
-                  </p>
+                  {currentStep.switchDescriptions?.off && (
+                    <p className="text-[10px] text-slate-400">{currentStep.switchDescriptions.off}</p>
+                  )}
                 </button>
               </div>
             )}
@@ -459,7 +492,7 @@ export const FenixInteractiveWizard: React.FC<FenixInteractiveWizardProps> = ({
               onClick={handleNext}
               className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 text-[11px] transition-all shadow-sm active:scale-95"
             >
-              <span>{currentStepIndex === schema.steps.length - 1 ? 'Revisar' : 'Siguiente'}</span>
+              <span>{currentStepIndex === visibleSteps.length - 1 ? 'Revisar' : 'Siguiente'}</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           )}

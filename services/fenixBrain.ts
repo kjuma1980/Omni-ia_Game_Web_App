@@ -322,7 +322,8 @@ HERRAMIENTAS MCP DE OMNI-IA GAME A TU DISPOSICIÓN:
 ${toolsList}
 
 GUÍA ESTRICTA PARA EL USO DE HERRAMIENTAS:
-1. 'omni_start_interactive_wizard': ÚSALO SIEMPRE QUE EL USUARIO QUIERA CREAR O DISEÑAR UN ASSET, PERSONAJE, MUNDO O ELEMENTO PASO A PASO. Esta herramienta abre inmediatamente la tarjeta interactiva con controles visuales directos (inputs, botones táctiles y selectores de los 22 estilos) en el chat. Pasa los argumentos: { tab: "ASSETS" | "MUNDOS" | ..., initialIdea: string }.
+1. 'omni_start_interactive_wizard': ÚSALO SIEMPRE QUE EL USUARIO QUIERA CREAR O DISEÑAR UN ASSET, MUNDO, MAPA EN CREADOR 2D, ANIMACIÓN, AUDIO, MODELO 3D, NARRATIVA, NPC O SCRIPT PASO A PASO (o cuando falten las opciones de la pestaña). Esta herramienta abre inmediatamente la tarjeta interactiva con controles visuales directos (inputs, botones táctiles, switches y selectores de los 22 estilos) preguntando TODAS las opciones reales del tab. Pasa los argumentos: { tab: "ASSETS" | "MUNDOS" | "CREADOR2D" | "ANIMACION" | "NARRATIVA" | "NPCS" | "SCRIPTS" | "AUDIO" | "SUITE3D", initialIdea: string }.
+   Para operar directamente sobre mundos editables de Creador 2D (listar, crear, consultar bloques, pedir sugerencias de IA, cambiar clima o exportar), usa las herramientas 'creador2d_*'.
 2. 'omni_create_sprite': ÚSALO SIEMPRE QUE EL USUARIO TE PIDA EXPLÍCITAMENTE GENERAR, CREAR, DIBUJAR O RENDERIZAR UN PERSONAJE O SPRITE (ej. "genera un personaje...", "créalo ahora", "genera un personaje con ese prompt", "dibuja un sprite de..."). Esta herramienta ejecutará el motor de imagen inmediatamente y mostrará la imagen generada directamente en el chat. Pasa los argumentos acordados: { prompt, characterName, style, action, autoRemoveBackground, spriteBgMode }.
 3. 'omni_craft_sprite_prompt': Úsalo cuando el usuario te pida diseñar, sugerir o refinar un prompt, o al completar el proceso paso a paso. Pasa los argumentos acordados: { characterName, roleOrArchetype, style, action, autoRemoveBackground, spriteBgMode, details }.
 4. 'omni_create_animation_plan': Úsalo para planificar hojas de sprites o animaciones 4x4.
@@ -672,6 +673,56 @@ const llamarAlProveedor = async (
   return rawResponse;
 };
 
+const SINGLE_STEP_DONE_TOOLS = new Set([
+  'omni_start_comfyui',
+  'omni_check_services',
+  'omni_start_interactive_wizard',
+  'omni_record_project_memory',
+  'comfy_stop',
+  'comfy_restart',
+  'comfy_free_memory',
+  'comfy_interrupt',
+  'creador2d_status',
+  'creador2d_list_worlds',
+  'creador2d_create_world',
+  'creador2d_export_world',
+]);
+
+async function tryFastPathDirectCommand(
+  messages: FenixChatMessage[],
+  context: any
+): Promise<FenixBrainResponse | null> {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user') return null;
+  const text = last.content.trim();
+  if (text.length > 60) return null;
+
+  let tool: string | null = null;
+  if (/^(?:por\s+favor\s+)?(?:inicia|enciende|arranca|prende|abre|start)\s+(?:el\s+)?(?:comfyui|comfy)\s*[!.]?$/i.test(text)) {
+    tool = 'omni_start_comfyui';
+  } else if (/^(?:estado|verifica|revisa|check|status)\s+(?:de\s+|los\s+)?(?:comfyui|comfy|servicios|motores)\s*[?.!]?$/i.test(text)) {
+    tool = 'omni_check_services';
+  } else if (/^(?:deten|detén|apaga|para|stop)\s+(?:el\s+)?(?:comfyui|comfy)\s*[!.]?$/i.test(text)) {
+    tool = 'comfy_stop';
+  }
+  if (!tool) return null;
+
+  const res = await executeOmniMcpTool(tool, {}, context);
+  return {
+    content: res.message,
+    emotion: res.success ? 'happy' : 'sad',
+    toolCalls: [
+      {
+        id: `call_fast_${Date.now()}`,
+        name: tool,
+        args: {},
+        result: res,
+      },
+    ],
+    providerUsed: 'fast-path',
+  };
+}
+
 /**
  * Ejecutor principal de inferencia del Agente Fénix
  */
@@ -688,6 +739,9 @@ export const generateFenixResponse = async (
     animationState?: any;
   }
 ): Promise<FenixBrainResponse> => {
+  const fastResult = await tryFastPathDirectCommand(messages, context);
+  if (fastResult) return fastResult;
+
   const systemPrompt = await buildSystemPrompt(config, context);
 
   const providerUsed = config.provider;
@@ -734,6 +788,7 @@ export const generateFenixResponse = async (
     if (peticiones.length === 0) break;
 
     const resumenes: string[] = [];
+    const resultadosVuelta: Array<{ ok: boolean; msg: string }> = [];
 
     for (const peticion of peticiones) {
       const args = { ...peticion.args };
@@ -780,6 +835,25 @@ export const generateFenixResponse = async (
       if (imagen) ultimaImagen = imagen;
 
       resumenes.push(resumirResultadoParaElModelo(peticion.tool, resultado));
+      resultadosVuelta.push({
+        ok: Boolean(resultado?.success),
+        msg: String(resultado?.message || ''),
+      });
+    }
+
+    // Cierre temprano para acciones atómicas: si todas las herramientas pedidas
+    // son de un solo paso y tuvieron éxito, no volvemos a llamar al LLM.
+    const allOk = resultadosVuelta.length > 0 && resultadosVuelta.every((r) => r.ok);
+    const allSingleStep = peticiones.every((p) => SINGLE_STEP_DONE_TOOLS.has(p.tool));
+    if (allOk && allSingleStep) {
+      const doneSummary = resultadosVuelta
+        .map((r) => r.msg)
+        .filter(Boolean)
+        .join(' ');
+      if (doneSummary && !textosVisibles.includes(doneSummary)) {
+        textosVisibles.push(doneSummary);
+      }
+      break;
     }
 
     // En la ultima vuelta las herramientas YA se ejecutaron: lo que no se hace

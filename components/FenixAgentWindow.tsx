@@ -53,7 +53,7 @@ import { generateFenixResponse } from '../services/fenixBrain';
 import { enviarJsonLocal } from '../services/localService';
 import { isTtsServerAlive, ensureTtsServerRunning } from '../services/ttsService';
 import { FenixInteractiveWizard } from './FenixInteractiveWizard';
-import { compileWizardOutput } from '../constants/wizardSchemas';
+import { executeOmniMcpTool } from '../services/omniMcpServer';
 
 interface FenixAgentWindowProps {
   config: FenixAgentConfig;
@@ -822,9 +822,47 @@ export const FenixAgentWindow: React.FC<FenixAgentWindowProps> = ({
         </div>
       </div>
 
-      {/* BANNER RÁPIDO DE CONTEXTO */}
-      <div className="px-3 py-1 bg-slate-900/60 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-        <span className="truncate max-w-[200px]">🎮 {projectContext.projectName || 'Proyecto Actual'}</span>
+      {/* BANNER RÁPIDO DE CONTEXTO Y PERMISOS MCP (#1 / #2 / #3) */}
+      <div className="px-3 py-1 bg-slate-900/60 border-b border-slate-800/80 flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono">
+        <span className="truncate max-w-[140px]">🎮 {projectContext.projectName || 'Proyecto Actual'}</span>
+        <div className="flex items-center gap-1" title="Nivel de permisos MCP (#1 Lectura, #2 Estudio, #3 Acceso Total 54 herramientas)">
+          <span className="text-[9px] text-slate-500">MCP:</span>
+          {([
+            { id: 'read_only', tag: '#1', tip: '#1 Solo Lectura' },
+            { id: 'studio', tag: '#2', tip: '#2 Estudio Estándar' },
+            { id: 'full', tag: '#3', tip: '#3 Acceso Total (54 herramientas)' },
+          ] as const).map((lvl) => {
+            const active = (config.mcpPermissionLevel || 'studio') === lvl.id;
+            return (
+              <button
+                key={lvl.id}
+                type="button"
+                title={lvl.tip}
+                onClick={async () => {
+                  onUpdateConfig({ mcpPermissionLevel: lvl.id });
+                  const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+                  if (invokeFn) {
+                    const msg = await invokeFn('connect_agent_mcp', { permissionLevel: lvl.id }).catch((e: any) => String(e));
+                    const infoMsg: FenixChatMessage = {
+                      id: `perm_${Date.now()}`,
+                      role: 'assistant',
+                      content: `🔐 Permisos MCP actualizados a **${lvl.tip}**.\n${msg}`,
+                      timestamp: Date.now(),
+                    };
+                    setMessages(prev => [...prev, infoMsg]);
+                  }
+                }}
+                className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-all ${
+                  active
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lvl.tag}
+              </button>
+            );
+          })}
+        </div>
         <span className="text-amber-400/90 font-bold uppercase">{projectContext.currentTab || 'ASSETS'}</span>
       </div>
 
@@ -978,22 +1016,56 @@ export const FenixAgentWindow: React.FC<FenixAgentWindowProps> = ({
             currentTab={activeWizard.tab || projectContext.currentTab || 'ASSETS'}
             initialValues={activeWizard.initialValues}
             onFinish={async (output) => {
-              if (onSendPromptToStudio) {
-                onSendPromptToStudio(
-                  output.prompt,
-                  output.negativePrompt,
-                  output.style,
-                  output.action || 'Idle',
-                  output.autoRemoveBackground !== false,
-                  output.suggestedName,
-                  output.autoRemoveBackground ? 'white' : 'transparent'
+              let finishText = '';
+
+              if (output.tab === 'CREADOR2D') {
+                const res = await executeOmniMcpTool(
+                  'creador2d_create_world',
+                  output.extraSettings || {},
+                  projectContext
                 );
+                finishText = res.success
+                  ? `🌍 ${res.message}`
+                  : `⚠️ No pude crear el mundo automáticamente en Creador 2D: ${res.message}\n\nConfiguración lista:\n\`\`\`\n${output.prompt}\n\`\`\``;
+                if (res.success && output.extraSettings?.aiPrompt && res.result?.id) {
+                  const aiRes = await executeOmniMcpTool(
+                    'creador2d_ai_suggest',
+                    {
+                      worldId: res.result.id,
+                      prompt: output.extraSettings.aiPrompt,
+                      autoAccept: true,
+                    },
+                    projectContext
+                  );
+                  finishText += `\n\n🤖 ${aiRes.message}`;
+                }
+              } else {
+                if (onSendPromptToStudio && (output.tab === 'ASSETS' || output.tab === 'MUNDOS')) {
+                  const bgMode = output.extraSettings?.spriteBgMode === 'chromakey'
+                    ? 'chromakey'
+                    : output.autoRemoveBackground
+                    ? 'white'
+                    : 'transparent';
+                  onSendPromptToStudio(
+                    output.prompt,
+                    output.negativePrompt,
+                    output.style,
+                    output.action || 'Idle',
+                    output.autoRemoveBackground !== false,
+                    output.suggestedName,
+                    bgMode
+                  );
+                }
+                finishText = `✨ ¡Listo! Configuración completada para **${output.tab}** (**${output.suggestedName}**).\n\nPrompt maestro compilado:\n\`\`\`\n${output.prompt}\n\`\`\``;
+                if (output.tab === 'ASSETS' || output.tab === 'MUNDOS') {
+                  finishText += '\n\nYa quedó cargado en el estudio. ¡Haz clic en **Generar** para crearlo!';
+                }
               }
 
               const finishMsg: FenixChatMessage = {
                 id: `asst_${Date.now()}`,
                 role: 'assistant',
-                content: `✨ ¡Listo! He configurado tu asset **${output.suggestedName}** con estilo **${output.style || 'oficial'}** y postura **${output.action || 'Idle'}** directamente en el estudio.\n\nEl prompt maestro con iluminación difusa y exclusiones negativas ya está cargado en el panel. ¡Haz clic en el botón Generar para crearlo!`,
+                content: finishText,
                 timestamp: Date.now(),
                 emotion: 'celebrating'
               };
