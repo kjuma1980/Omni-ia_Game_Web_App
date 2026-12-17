@@ -25,7 +25,7 @@ import { describeStyle } from '../constants/promptDirectives';
 import { directPosePrompt } from '../constants/poseDirectives';
 import { COMFY_PRO_TOOLS, executeComfyProTool } from './comfyProTools';
 import { CREADOR2D_MCP_TOOLS, executeCreador2dMcpTool } from './creador2dMcpTools';
-import { syncAssetToEngine } from './engineSyncService';
+import { syncAssetToEngine, getEngineSyncStatus, getEngineSyncConfig } from './engineSyncService';
 
 export const STYLE_ALIAS_MAP: Record<string, string> = {
   PIXEL_ART_8BIT: 'Pixel Art (8-bit)',
@@ -431,6 +431,62 @@ export const OMNI_MCP_TOOLS: OmniMcpTool[] = [
   },
 
   {
+    name: 'omni_send_to_engine',
+    description: 'Envía directamente un asset generado (sprite, mundo o textura) al proyecto abierto en Unity, Godot o Unreal (puerto 4321), creando la carpeta indicada si no existe.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        engine: {
+          type: 'string',
+          description: 'Motor destino: unity, godot o unreal. Por defecto unity.',
+          enum: ['unity', 'godot', 'unreal']
+        },
+        folder: {
+          type: 'string',
+          description: 'Carpeta destino dentro de Assets/OmniIA/ (Unity), res://OmniIA/ (Godot) o /Game/OmniIA/ (Unreal), ej. "test_1".'
+        },
+        name: {
+          type: 'string',
+          description: 'Nombre del archivo del asset sin extensión (ej. "soldado").'
+        },
+        kind: {
+          type: 'string',
+          description: 'Tipo de asset: sprite, world, animation, audio, model3d o script. Por defecto sprite.'
+        },
+        assetBase64: {
+          type: 'string',
+          description: 'Data URL o base64 del asset, o "la imagen anterior" para usar la recién generada.'
+        },
+        pixelArt: {
+          type: 'boolean',
+          description: 'Activa Point Filter y sin compresión en Unity para Pixel Art.'
+        }
+      },
+      required: ['folder', 'name']
+    }
+  },
+
+  {
+    name: 'omni_setup_engine_plugin',
+    description: 'Verifica si el plugin OmniIASync de Unity, Godot o Unreal está instalado y actualizado (puerto 4321). Si falta o está desactualizado, lo instala/actualiza automáticamente en Desktop o descarga el instalador 1-clic en Web.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        engine: {
+          type: 'string',
+          description: 'Motor: unity, godot o unreal. Por defecto unity.',
+          enum: ['unity', 'godot', 'unreal']
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Ruta opcional del proyecto del motor (en Desktop si no está conectada en Ajustes).'
+        }
+      },
+      required: ['engine']
+    }
+  },
+
+  {
     name: 'omni_create_voice',
     description: 'Genera voz hablada a partir de un texto con el motor de voz activo (Edge TTS local, ComfyUI o nube) y devuelve el audio.',
     inputSchema: {
@@ -603,22 +659,23 @@ const falloDeGeneracion = (
   };
 };
 
+// Keep only the latest generated image in this session, scoped to its project.
+let recentImage: { project: string; data: string } | undefined;
+const previousImage = /^(?:la imagen anterior|ultima_imagen|última imagen)$/i;
+
 const autoSyncMcpOutcome = async (toolName: string, result: any): Promise<void> => {
   if (!result || typeof result !== 'object') return;
   try {
-    if ((toolName === 'omni_create_sprite' || toolName === 'omni_generate_sprite') && result.imageUrl) {
-      await syncAssetToEngine({
-        kind: 'sprite',
-        name: result.characterName || result.suggestedName || 'Sprite_MCP',
-        dataUrlOrBase64: result.imageUrl,
-        extension: 'png',
-        style: result.style,
-      });
-    } else if (toolName === 'omni_create_world' && result.imageUrl) {
-      await syncAssetToEngine({
-        kind: 'world',
-        name: result.worldName || result.suggestedName || 'World_MCP',
-        dataUrlOrBase64: result.imageUrl,
+    const sprite = toolName === 'omni_create_sprite' || toolName === 'omni_generate_sprite';
+    if (sprite || toolName === 'omni_create_world') {
+      const cfg = getEngineSyncConfig();
+      if (!cfg.enabled || !cfg.autoSync) return;
+      const image = result.imageBase64 || result.imageUrl;
+      if (!image) throw new Error('Falta la imagen generada.');
+      result.engineSync = await syncAssetToEngine({
+        kind: sprite ? 'sprite' : 'world',
+        name: (sprite ? result.characterName : result.worldName) || result.suggestedName || (sprite ? 'Sprite_MCP' : 'World_MCP'),
+        dataUrlOrBase64: image,
         extension: 'png',
         style: result.style,
       });
@@ -651,8 +708,8 @@ const autoSyncMcpOutcome = async (toolName: string, result: any): Promise<void> 
         extension: result.modelType || 'glb',
       });
     }
-  } catch {
-    // Nunca fallar la herramienta MCP por un error de sync opcional
+  } catch (error) {
+    result.engineSync = { ok: false, error: String(error) };
   }
 };
 
@@ -664,6 +721,7 @@ export const executeOmniMcpTool = async (
   args: Record<string, any>,
   context: {
     projectName?: string;
+    skipAutoSync?: boolean;
     projectId?: string;
     assetCount?: number;
     preferredEngine?: string;
@@ -673,6 +731,7 @@ export const executeOmniMcpTool = async (
 ): Promise<{ success: boolean; result: any; message: string }> => {
   console.log(`[Omni MCP] ⚙️ Ejecutando herramienta "${toolName}" con argumentos:`, args);
 
+  const projectKey = JSON.stringify([context.projectId, context.projectName]);
   if (toolName.startsWith('comfy_')) {
     try {
       const comfyRes = await executeComfyProTool(toolName, args, context);
@@ -1190,6 +1249,96 @@ export const executeOmniMcpTool = async (
       }
     }
 
+    case 'omni_send_to_engine': {
+      const engine = String(args.engine || 'unity').toLowerCase();
+      const folder = String(args.folder || 'Sprites').trim() || 'Sprites';
+      const cleanName = String(args.name || 'OmniAsset').trim() || 'OmniAsset';
+      const kind = (args.kind || 'sprite') as 'sprite' | 'world' | 'animation' | 'audio' | 'model3d' | 'script';
+      let assetData = String(args.assetBase64 || args.initImageBase64 || '').trim();
+      if (previousImage.test(assetData)) {
+        assetData = recentImage?.project === projectKey ? recentImage.data : '';
+      }
+      if (!assetData) {
+        return {
+          success: false,
+          result: null,
+          message: 'No se recibió la imagen o asset para enviar al motor. Genera primero el asset y vuelve a intentarlo.'
+        };
+      }
+      const res = await syncAssetToEngine({
+        kind,
+        name: cleanName,
+        folder,
+        dataUrlOrBase64: assetData,
+        extension: 'png',
+        pixelArt: Boolean(args.pixelArt),
+        force: true,
+        overrideEngine: engine
+      });
+      if (res.ok) {
+        return {
+          success: true,
+          result: { engine, folder, name: cleanName, relativePath: res.relativePath },
+          message: `¡Asset "${cleanName}" enviado a ${engine.toUpperCase()} en ${res.relativePath || folder}!`
+        };
+      }
+      return {
+        success: false,
+        result: null,
+        message: res.error || `No se pudo enviar "${cleanName}" a ${engine.toUpperCase()}. Verifica que el plugin OmniIASync actualizado esté instalado y el proyecto abierto.`
+      };
+    }
+
+    case 'omni_setup_engine_plugin': {
+      const engine = String(args.engine || 'unity').toLowerCase();
+      const status = await getEngineSyncStatus();
+      const alreadyDirect = (status.connected_engines || []).some(
+        (e) => e.engine?.toLowerCase() === engine && status.port === 4321
+      );
+      if (alreadyDirect) {
+        return {
+          success: true,
+          result: { engine, status: 'up_to_date', port: 4321 },
+          message: `El plugin OmniIASync de ${engine.toUpperCase()} ya está instalado, actualizado y conectado en vivo (puerto 4321).`
+        };
+      }
+
+      const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
+      if (!invokeFn) {
+        return {
+          success: false,
+          result: null,
+          message: 'No hay puente disponible para instalar el plugin.'
+        };
+      }
+
+      try {
+        const cfg = getEngineSyncConfig();
+        const targetPath = String(args.projectPath || cfg.projectPath || '').trim();
+        const res = await invokeFn('install_engine_plugin', {
+          engine,
+          projectPath: targetPath,
+        });
+        const msg =
+          typeof res === 'string'
+            ? res
+            : typeof res?.message === 'string'
+            ? res.message
+            : `Plugin de ${engine.toUpperCase()} instalado/actualizado.`;
+        return {
+          success: true,
+          result: { engine, message: msg },
+          message: msg,
+        };
+      } catch (e: any) {
+        return {
+          success: false,
+          result: null,
+          message: e?.message || `No se pudo instalar el plugin de ${engine.toUpperCase()}.`,
+        };
+      }
+    }
+
     default:
       return {
         success: false,
@@ -1200,7 +1349,18 @@ export const executeOmniMcpTool = async (
   })();
 
   if (outcome.success) {
-    await autoSyncMcpOutcome(toolName, outcome.result);
+    const generated: any = outcome.result;
+    if (!context.skipAutoSync) {
+      if (['omni_create_sprite', 'omni_generate_sprite', 'omni_create_world'].includes(toolName)) {
+        const data = generated?.imageBase64 || generated?.imageUrl;
+        recentImage = data ? { project: projectKey, data } : undefined;
+      }
+      await autoSyncMcpOutcome(toolName, generated);
+      const sync = generated?.engineSync;
+      if (sync) outcome.message += sync.ok
+        ? ' Envío aceptado por el motor en ' + sync.relativePath
+        : ' Falló el envío al motor. ' + (sync.error || 'Comprueba el puente.');
+    }
   }
   return outcome;
 };

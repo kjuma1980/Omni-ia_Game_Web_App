@@ -29,13 +29,7 @@ const DEFAULT_AUTH_SERVER_URL = 'https://fenixdev.cloud';
 
 export function getAuthServerUrl(): string {
   try {
-    const custom = localStorage.getItem(OMNI_AUTH_SERVER_URL_KEY);
-    if (custom) return custom;
-    const isWeb =
-      typeof window !== 'undefined' &&
-      ((window as any).__OMNI_IS_WEB__ || !(window as any).__TAURI_INTERNALS__);
-    if (isWeb) return '';
-    return DEFAULT_AUTH_SERVER_URL;
+    return localStorage.getItem(OMNI_AUTH_SERVER_URL_KEY) || DEFAULT_AUTH_SERVER_URL;
   } catch {
     return DEFAULT_AUTH_SERVER_URL;
   }

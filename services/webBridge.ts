@@ -240,18 +240,49 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
             }
             return await res.text();
           } catch (e: any) {
+            const isLocalHost = typeof window !== 'undefined' && ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+            if (isLocalHost) {
+              try {
+                const fetchHeaders: Record<string, string> = { ...headers };
+                let body: any = undefined;
+                if (payload) {
+                  body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+                }
+                const lpRes = await fetch('/__agent-auth/local-proxy', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ url, method, headers: fetchHeaders, body, isBinary: isImageResponse }),
+                });
+                if (lpRes.ok) {
+                  const lpData = await lpRes.json();
+                  if (isImageResponse && lpData?.base64) {
+                    const mime = url.includes('.jpg') || url.includes('.jpeg') ? 'image/jpeg' : 'image/png';
+                    return `data:${mime};base64,${lpData.base64}`;
+                  }
+                  if (typeof lpData?.text === 'string') {
+                    return lpData.text;
+                  }
+                }
+              } catch { /* cae al mensaje CORS */ }
+            }
             if (url.includes('11434')) {
               throw new Error("CORS bloqueado por Ollama (11434): Configura OLLAMA_ORIGINS=* y reinicia Ollama.");
             }
-            throw new Error("CORS bloqueado por ComfyUI: Reinicia ComfyUI en tu PC cerrando la consola actual y abriendo el archivo OMNI-IA_START.bat actualizado para activar --enable-cors-header *.");
+            throw new Error("CORS bloqueado por ComfyUI: Reinicia ComfyUI usando OMNI-IA_START.bat (que incluye --enable-cors-header *), o en local recarga tras actualizar.");
           }
         }
       }
 
       // Para URLs Cloud, hacer fetch directo o a través del proxy si el proveedor restringe CORS (ej: NVIDIA)
       let requestUrl = url;
+      const isLocalDev = typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+      if (isLocalDev && /^https?:\/\/(www\.)?fenixdev\.cloud\/api\//i.test(url)) {
+        try {
+          const parsed = new URL(url);
+          requestUrl = `${parsed.pathname}${parsed.search}`;
+        } catch { /* mantener url original */ }
+      }
       if (url.includes('integrate.api.nvidia.com')) {
-        const isLocalDev = typeof window !== 'undefined' && (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
         if (!isLocalDev) {
           // En producción (fenixdev.cloud), enviar siempre al proxy del servidor Express
           return await (async () => {
@@ -287,7 +318,7 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
         if (!fetchHeaders['Content-Type']) fetchHeaders['Content-Type'] = 'application/json';
       }
       try {
-        const directRes = await fetch(url, { method, headers: fetchHeaders, body });
+        const directRes = await fetch(requestUrl, { method, headers: fetchHeaders, body });
         if (isImageResponse) {
           const arrayBuffer = await directRes.arrayBuffer();
           const bytes = new Uint8Array(arrayBuffer);
@@ -344,14 +375,34 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
     }
 
     case 'launch_comfyui': {
-      const scriptPath = args?.comfyuiPath || 'F:\\Comfyui_362\\App\\OMNI-IA_START - Copy.bat';
-      webComfyLogsBuffer.push(`[Omni Web Bridge] 🚀 Solicitud de inicio procesada para el script: ${scriptPath}`);
-      webComfyLogsBuffer.push(`[Omni Web Bridge] 🌐 Estableciendo enlace API REST con http://127.0.0.1:8188...`);
-      return 'Solicitud de inicio procesada en cliente web';
+      const scriptPath = String(args?.comfyuiPath || '').trim();
+      const isLocalHost = typeof window !== 'undefined' && ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+      if (isLocalHost) {
+        const res = await fetch('/__agent-auth/comfy/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ comfyuiPath: scriptPath }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        webComfyLogsBuffer.push(`[Omni Web Bridge] 🚀 ${data.message}`);
+        webComfyLogsBuffer.push(`[Omni Web Bridge] 🌐 Enlazando con http://127.0.0.1:8188...`);
+        return data.message || 'ComfyUI iniciado';
+      }
+      throw new Error('En producción web (fenixdev.cloud), inicia ComfyUI manualmente en tu PC (con --enable-cors-header *) o usando Omni-IA Game Desktop.');
     }
 
-    case 'stop_comfyui':
-      return 'Servicio detenido';
+    case 'stop_comfyui': {
+      const isLocalHost = typeof window !== 'undefined' && ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+      if (isLocalHost) {
+        const res = await fetch('/__agent-auth/comfy/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        webComfyLogsBuffer.push(`[Omni Web Bridge] 🛑 ${data.message}`);
+        return data.message || 'ComfyUI detenido';
+      }
+      return 'En producción web, detén ComfyUI desde su ventana en tu PC.';
+    }
 
     case 'save_project_file': {
       const { content, filename = 'proyecto_omni.json' } = args || {};
@@ -461,20 +512,100 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
       );
     }
 
-    case 'connect_agent_mcp':
-      throw new Error('La configuración automática de archivos MCP locales solo está disponible en Omni-IA Game Desktop.');
+    case 'connect_agent_mcp': {
+      const lvl = String(args?.permissionLevel || 'studio').trim().toLowerCase();
+      if (lvl === 'full' || lvl === '3' || lvl === '#3') {
+        return 'Permiso #3 Acceso Total aplicado en la sesión Web (CLI locales con herramientas/MCP habilitados).';
+      }
+      if (lvl === 'read_only' || lvl === '1' || lvl === '#1') {
+        return 'Permiso #1 Solo Lectura aplicado en la sesión Web.';
+      }
+      return 'Permiso #2 Estudio Estándar aplicado en la sesión Web.';
+    }
 
-    case 'engine_sync_status':
-      return { server_running: false, port: 4320, connected_engines: [], latest_seq: 0 };
+    case 'engine_sync_status': {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 1200);
+        const res = await fetch('http://127.0.0.1:4321/health', { signal: ctrl.signal });
+        clearTimeout(t);
+        if (res.ok) {
+          const h = await res.json();
+          if (h?.ok && h?.engine) {
+            return {
+              server_running: true,
+              port: 4321,
+              connected_engines: [
+                {
+                  id: `direct_${h.engine}`,
+                  engine: String(h.engine),
+                  project_name: String(h.project || h.engine),
+                  project_path: String(h.projectPath || ''),
+                  editor_version: String(h.editorVersion || ''),
+                  last_seen_ms: Date.now(),
+                },
+              ],
+              latest_seq: 0,
+            };
+          }
+        }
+      } catch {}
+      return { server_running: false, port: 4321, connected_engines: [], latest_seq: 0 };
+    }
 
     case 'engine_sync_poll_jobs':
       return [];
 
-    case 'engine_sync_push_asset':
+    case 'engine_sync_push_asset': {
+      try {
+        const res = await fetch('http://127.0.0.1:4321/push-asset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folder: args?.folder || (args?.kind === 'sprite' ? 'Sprites' : args?.kind || 'Sprites'),
+            name: args?.name || 'OmniAsset',
+            extension: args?.extension || 'png',
+            kind: args?.kind || 'sprite',
+            base64: args?.dataBase64 || '',
+            pixel_art: Boolean(args?.pixelArt),
+          }),
+        });
+        if (res.ok) return await res.json();
+      } catch {}
+      return { ok: false, webFallback: true, message: 'No se detectó Unity/Godot/Unreal en 127.0.0.1:4321. Instala el plugin OmniIASync actualizado en tu proyecto.' };
+    }
+
+    case 'install_engine_plugin': {
+      const engine = String(args?.engine || 'unity').toLowerCase();
+      const fileMap: Record<string, string> = {
+        unity: 'OmniIA_Suite_Unity.unitypackage',
+        godot: 'OmniIA_Suite_Godot4.zip',
+        unreal: 'OmniIA_Suite_Unreal5.zip',
+      };
+      const fileName = fileMap[engine] || fileMap.unity;
+      const url = `/downloads/plugins/${fileName}`;
+      if (typeof document !== 'undefined') {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      return {
+        ok: true,
+        webFallback: true,
+        fileName,
+        downloadUrl: `${origin}${url}`,
+        message: `Descargando instalador 1-clic "${fileName}" para ${engine.toUpperCase()} (sirve para Web y Desktop). Haz doble clic en el archivo descargado para instalarlo en tu proyecto.`,
+      };
+    }
+
     case 'engine_sync_update_job':
     case 'open_addons_folder':
-    case 'install_engine_plugin':
-      return { ok: false, webFallback: true, message: 'Sincronización en vivo con motores disponible en Omni-IA Game Desktop.' };
+      return { ok: false, webFallback: true, message: 'Sincronización en disco disponible en Omni-IA Game Desktop.' };
 
     case 'save_image': {
       const dataUrl = args?.b64Data || args?.imageData || '';

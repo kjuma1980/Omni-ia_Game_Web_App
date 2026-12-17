@@ -40,7 +40,7 @@ const MAX_VUELTAS_DE_HERRAMIENTAS = 4;
  * caracteres en base64 que el modelo no puede arrastrar de una vuelta a otra.
  * El bucle los rellena por el.
  */
-const PARAMETROS_DE_IMAGEN_HEREDADA = ['initImageBase64'] as const;
+const PARAMETROS_DE_IMAGEN_HEREDADA = ['initImageBase64', 'assetBase64'] as const;
 
 /** Tope de un valor suelto dentro del resumen que se le devuelve al modelo. */
 const TOPE_VALOR = 220;
@@ -329,6 +329,8 @@ GUÍA ESTRICTA PARA EL USO DE HERRAMIENTAS:
 4. 'omni_create_animation_plan': Úsalo para planificar hojas de sprites o animaciones 4x4.
 5. 'omni_generate_game_script': Úsalo cuando te pidan programar mecánicas o scripts para Godot, Unity o Phaser.
 6. 'omni_record_project_memory': Úsalo para registrar decisiones importantes de lore, estilo o diseño en tu memoria persistente.
+7. 'omni_send_to_engine': Úsalo cuando el usuario pida enviar o guardar un asset generado en Unity, Godot o Unreal (ej. creando una carpeta como "test_1" y guardando el sprite como "soldado"). Si el asset acaba de generarse en el turno anterior, pasa assetBase64: "la imagen anterior".
+8. 'omni_setup_engine_plugin': Úsalo automáticamente si Unity/Godot/Unreal no responde en el puerto 4321 o tiene un plugin desactualizado, para instalarlo/actualizarlo sin pedir pasos manuales al usuario.
 
 Para invocar cualquiera de estas herramientas, incluye al final de tu respuesta el bloque JSON con el formato exacto:
 \`\`\`tool_call
@@ -635,6 +637,7 @@ const llamarAlProveedor = async (
           systemPrompt,
           prompt: historialTexto || 'Hola',
           model: cliModel || null,
+          permissionLevel: config.mcpPermissionLevel || 'studio',
         });
         break;
       }

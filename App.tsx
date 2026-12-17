@@ -970,7 +970,7 @@ const App: React.FC = () => {
                 args = { engine: job.engine, systemDescription: job.prompt };
               }
 
-              const res = await executeOmniMcpTool(toolName, args, ctx);
+              const res = await executeOmniMcpTool(toolName, args, { ...ctx, skipAutoSync: true });
               if (!res.success) {
                 await updateEngineSyncJob(job.id, 'error', undefined, res.message);
                 return;
@@ -980,7 +980,7 @@ const App: React.FC = () => {
               const syncRes = await syncAssetToEngine({
                 kind: (job.kind as any) || 'model3d',
                 name: job.name,
-                dataUrlOrBase64: r.modelUrl || r.imageUrl || r.videoUrl || r.audioUrl || undefined,
+                dataUrlOrBase64: r.modelUrl || r.imageBase64 || r.imageUrl || r.videoUrl || r.audioUrl || undefined,
                 textContent: r.code || (typeof r === 'string' ? r : undefined),
                 extension:
                   job.kind === 'model3d'
@@ -1051,16 +1051,11 @@ const App: React.FC = () => {
   }, [showConsole, isSettingsOpen, project.apiSettings]);
 
   const handleLaunchComfyUI = async () => {
-    const isWebMode = (window as any).__OMNI_IS_WEB__ || !(window as any).__TAURI_INTERNALS__;
-    if (isWebMode) {
-      alert("En la versión Web, los motores locales (ComfyUI / Ollama) se ejecutan directamente en tu máquina local o mediante la App de Escritorio.");
-      return;
-    }
     try {
       setShowConsole(true);
       setIsLaunching(true);
       if ((window as any).__TAURI__ && typeof invoke === 'function') {
-        const comfyuiPath = project.apiSettings.comfyuiPath || 'F:\\Comfyui_362\\App\\OMNI-IA_START - Copy.bat';
+        const comfyuiPath = (project.apiSettings.comfyuiPath || '').trim();
         await invoke('launch_comfyui', { comfyuiPath });
       }
     } catch (e) {
@@ -1070,15 +1065,10 @@ const App: React.FC = () => {
   };
 
   const handleStopComfyUI = async () => {
-    const isWebMode = (window as any).__OMNI_IS_WEB__ || !(window as any).__TAURI_INTERNALS__;
-    if (isWebMode) {
-      alert("En la versión Web, los motores locales se administran en tu máquina local.");
-      return;
-    }
     try {
       setIsLaunching(false);
       if ((window as any).__TAURI__ && typeof invoke === 'function') {
-        const comfyuiPath = project.apiSettings.comfyuiPath || 'G:\\apps\\all_comfyui_installer\\ComfyUI';
+        const comfyuiPath = (project.apiSettings.comfyuiPath || '').trim();
         const result = await invoke('stop_comfyui', { comfyuiPath });
         alert(result);
       }

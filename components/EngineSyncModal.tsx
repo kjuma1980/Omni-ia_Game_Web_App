@@ -72,8 +72,18 @@ export const EngineSyncModal: React.FC<EngineSyncModalProps> = ({ isOpen, onClos
   };
 
   const handleBrowseFolder = async () => {
+    const isWeb = (window as any).__OMNI_IS_WEB__ || !(window as any).__TAURI_INTERNALS__;
     const invoke = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
-    if (!invoke) return;
+    if (isWeb || !invoke) {
+      const input = prompt(
+        `📁 Pega la ruta raíz del proyecto en ${cfg.engine.toUpperCase()}:\n\nEjemplo: G:\\apps\\StreetSkateUnity`,
+        cfg.projectPath || ''
+      );
+      if (input !== null && input.trim()) {
+        updateCfg({ projectPath: input.trim(), enabled: true });
+      }
+      return;
+    }
     try {
       const dir = await invoke('select_directory');
       if (dir && typeof dir === 'string') {
@@ -140,15 +150,35 @@ export const EngineSyncModal: React.FC<EngineSyncModalProps> = ({ isOpen, onClos
               </div>
               {onlineEngines.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5 pt-1">
-                  {onlineEngines.map((eng) => (
-                    <span
-                      key={eng.id}
-                      className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-600/40 text-emerald-300 text-[10px] font-mono flex items-center gap-1"
-                    >
-                      <CheckCircle2 className="w-3 h-3" />
-                      {eng.engine.toUpperCase()}: {eng.project_name}
-                    </span>
-                  ))}
+                  {onlineEngines.map((eng) => {
+                    const isSelected =
+                      cfg.engine === eng.engine &&
+                      (!eng.project_path || cfg.projectPath.toLowerCase() === eng.project_path.toLowerCase());
+                    return (
+                      <button
+                        key={eng.id}
+                        type="button"
+                        title={eng.project_path ? `Seleccionar proyecto: ${eng.project_path}` : 'Seleccionar este editor'}
+                        onClick={() =>
+                          updateCfg({
+                            engine: (eng.engine as EngineTarget) || cfg.engine,
+                            projectPath: eng.project_path || cfg.projectPath,
+                            enabled: true,
+                            autoSync: true,
+                          })
+                        }
+                        className={`px-2 py-1 rounded text-[10px] font-mono flex items-center gap-1 transition-all border ${
+                          isSelected
+                            ? 'bg-emerald-900/70 border-emerald-400 text-emerald-200 shadow-sm'
+                            : 'bg-emerald-950/60 border-emerald-600/40 text-emerald-300 hover:bg-emerald-900/60'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        {eng.engine.toUpperCase()}: {eng.project_name}
+                        {!isSelected && <span className="ml-1 text-[9px] underline">Usar</span>}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="text-[10px] text-slate-500">
@@ -227,6 +257,23 @@ export const EngineSyncModal: React.FC<EngineSyncModalProps> = ({ isOpen, onClos
                 Elegir
               </button>
             </div>
+          </div>
+
+          {/* Carpeta destino explícita (opcional) */}
+          <div>
+            <label className="block text-[10px] text-slate-400 uppercase font-bold mb-1.5">
+              Carpeta Destino en {cfg.engine.toUpperCase()} (opcional)
+            </label>
+            <input
+              type="text"
+              value={cfg.defaultFolder || ''}
+              onChange={(e) => updateCfg({ defaultFolder: e.target.value })}
+              placeholder={cfg.engine === 'unity' ? 'Ej. Assets/Sprites (vacío = Assets/OmniIA/Sprites)' : 'Ej. Sprites'}
+              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 font-mono text-xs text-slate-200 focus:border-emerald-500 outline-none"
+            />
+            <p className="text-[10px] text-slate-500 mt-1">
+              En Unity, si empieza por <code className="text-emerald-400">Assets/</code> guarda directo ahí sin crear carpeta <code className="text-slate-400">OmniIA</code>.
+            </p>
           </div>
 
           {/* Instrucciones y acceso a addons/ */}

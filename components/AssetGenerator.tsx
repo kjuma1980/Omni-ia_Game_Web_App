@@ -690,7 +690,9 @@ const AssetGenerator: React.FC<AssetGeneratorProps> = ({ assets, setAssets, stat
         dataUrlOrBase64: imageUrl,
         extension: 'png',
         style: selectedStyle,
-      }).catch(() => {});
+      }).then(result => {
+        if (!result.ok && result.error) showToast('No se pudo enviar ' + currentName + '. ' + result.error, 'error');
+      }).catch(error => showToast('No se pudo enviar ' + currentName + '. ' + String(error), 'error'));
 
       const invokeFn = (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke;
       if (invokeFn) {

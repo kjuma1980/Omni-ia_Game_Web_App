@@ -16,6 +16,7 @@ export interface EngineSyncConfig {
   engine: EngineTarget;
   projectPath: string;
   autoSync: boolean;
+  defaultFolder?: string;
 }
 
 export interface ConnectedEngineInfo {
@@ -56,6 +57,7 @@ const DEFAULT_CONFIG: EngineSyncConfig = {
   engine: 'unity',
   projectPath: '',
   autoSync: true,
+  defaultFolder: '',
 };
 
 const getInvoke = () =>
@@ -82,15 +84,42 @@ export function saveEngineSyncConfig(updates: Partial<EngineSyncConfig>): Engine
 }
 
 export async function getEngineSyncStatus(): Promise<EngineSyncStatusResponse> {
+  let base: EngineSyncStatusResponse = { server_running: false, port: 4320, connected_engines: [], latest_seq: 0 };
   const invoke = getInvoke();
-  if (!invoke) {
-    return { server_running: false, port: 4320, connected_engines: [], latest_seq: 0 };
+  if (invoke) {
+    try {
+      base = await invoke('engine_sync_status');
+    } catch {}
   }
   try {
-    return await invoke('engine_sync_status');
-  } catch {
-    return { server_running: false, port: 4320, connected_engines: [], latest_seq: 0 };
-  }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1200);
+    const res = await fetch('http://127.0.0.1:4321/health', { signal: ctrl.signal });
+    clearTimeout(t);
+    if (res.ok) {
+      const h = await res.json();
+      if (h?.ok && h?.engine) {
+        const already = (base.connected_engines || []).some((e) => e.engine === h.engine);
+        return {
+          ...base,
+          server_running: true,
+          connected_engines: already
+            ? base.connected_engines
+            : [
+                ...(base.connected_engines || []),
+                {
+                  engine: String(h.engine),
+                  project_name: String(h.project || h.engine),
+                  project_path: '',
+                  editor_version: String(h.editorVersion || ''),
+                  last_seen_ms: Date.now(),
+                },
+              ],
+        };
+      }
+    }
+  } catch {}
+  return base;
 }
 
 async function urlToBase64(url: string): Promise<string> {
@@ -145,33 +174,92 @@ export async function updateEngineSyncJob(
 export async function syncAssetToEngine(params: {
   kind: 'sprite' | 'world' | 'animation' | 'audio' | 'model3d' | 'script';
   name: string;
+  folder?: string;
   dataUrlOrBase64?: string;
   textContent?: string;
   extension: string;
   style?: string;
+  pixelArt?: boolean;
   force?: boolean;
   overrideEngine?: string;
   overrideProjectPath?: string;
 }): Promise<{ ok: boolean; relativePath?: string; error?: string }> {
   const cfg = getEngineSyncConfig();
   if (!params.force && (!cfg.enabled || !cfg.autoSync)) {
+    console.info('[EngineSync] Omitido: sincronización automática desactivada en configuración.', { enabled: cfg.enabled, autoSync: cfg.autoSync });
     return { ok: false };
-  }
-
-  const invoke = getInvoke();
-  if (!invoke) {
-    return { ok: false, error: 'La sincronización en disco requiere la app de escritorio.' };
   }
 
   const targetEngine = params.overrideEngine || cfg.engine;
   const targetPath = params.overrideProjectPath || cfg.projectPath;
+  const resolvedFolder = (params.folder || cfg.defaultFolder || (params.kind === 'sprite' ? 'Sprites' : params.kind)).trim();
+  const isPixelArt = params.pixelArt ?? /pixel/i.test(params.style || '');
+
+  let dataBase64: string | undefined;
+  if (params.dataUrlOrBase64) {
+    dataBase64 = await urlToBase64(params.dataUrlOrBase64);
+  }
+
+  // 1. Conexión HTTP directa al plugin del motor (puerto 4321: Unity / Godot / Unreal)
+  const payloadBase64 =
+    dataBase64 ||
+    (params.textContent ? btoa(unescape(encodeURIComponent(params.textContent))) : '');
+  const isWebEnv = typeof window !== 'undefined' && Boolean((window as any).__OMNI_IS_WEB__);
+  let directMismatchError: string | undefined;
+  if (payloadBase64 && (params.kind === 'sprite' || params.folder || isWebEnv)) {
+    try {
+      let canPushDirect = true;
+      if (params.kind === 'sprite') {
+        const health = await fetch('http://127.0.0.1:4321/health', { signal: AbortSignal.timeout(2500) });
+        const peer = await health.json();
+        const expected = targetPath?.split(/[\\/]/).filter(Boolean).pop();
+        if (!peer.ok || peer.engine !== targetEngine ||
+            (expected && peer.project?.toLowerCase() !== expected.toLowerCase())) {
+          canPushDirect = false;
+          directMismatchError = 'El motor o proyecto abierto no coincide con el configurado en Omni-IA.';
+        }
+      }
+      if (canPushDirect) {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 12000);
+        const res = await fetch('http://127.0.0.1:4321/push-asset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            folder: resolvedFolder,
+            name: params.name,
+            extension: params.extension,
+            kind: params.kind,
+            base64: payloadBase64,
+            pixel_art: isPixelArt,
+          }),
+        });
+        clearTimeout(t);
+        if (!res.ok && params.kind === 'sprite') {
+          directMismatchError = 'El puente rechazó el sprite (HTTP ' + res.status + ').';
+        } else if (res.ok) {
+          const data = await res.json();
+          if (data?.ok) {
+            showToast(`Sincronizado directo con ${targetEngine.toUpperCase()}: ${data.relative_path}`, 'success');
+            return { ok: true, relativePath: data.relative_path };
+          }
+        }
+      }
+    } catch {
+      // Si :4321 no responde, intentar puente de escritorio (:4320)
+    }
+  }
+
+  const invoke = getInvoke();
+  if (!invoke || (isWebEnv && directMismatchError)) {
+    return {
+      ok: false,
+      error: directMismatchError || 'No se detectó Unity/Godot/Unreal escuchando en 127.0.0.1:4321. Instala/actualiza el plugin OmniIASync en tu proyecto del motor.',
+    };
+  }
 
   try {
-    let dataBase64: string | undefined;
-    if (params.dataUrlOrBase64) {
-      dataBase64 = await urlToBase64(params.dataUrlOrBase64);
-    }
-
     const res: any = await invoke('engine_sync_push_asset', {
       engine: targetEngine,
       projectPath: targetPath,
@@ -181,14 +269,15 @@ export async function syncAssetToEngine(params: {
       textContent: params.textContent ?? null,
       extension: params.extension,
       style: params.style ?? null,
-      pixelArt: /pixel/i.test(params.style || ''),
+      pixelArt: isPixelArt,
+      folder: resolvedFolder,
     });
 
     if (res?.ok) {
       showToast(`Sincronizado con ${targetEngine.toUpperCase()}: ${res.relative_path}`, 'success');
       return { ok: true, relativePath: res.relative_path };
     }
-    return { ok: false };
+    return { ok: false, error: res?.message || 'No se pudo sincronizar con el motor.' };
   } catch (e: any) {
     const msg = e?.message || String(e);
     console.warn('[EngineSync] Error sincronizando asset:', msg);

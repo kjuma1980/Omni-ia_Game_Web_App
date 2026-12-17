@@ -6,11 +6,23 @@ import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
 
-function runCliWithStdin(exe, args, stdinText, removeEnv = [], timeoutMs = 120000) {
+function sanitizeCliError(raw, fallback = 'Error ejecutando el motor CLI.') {
+  const txt = String(raw || '').replace(/\r/g, '');
+  if (!txt.trim()) return fallback;
+  const lines = txt
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('--------') && !l.startsWith('workdir:') && !l.startsWith('session id:') && !l.startsWith('ERROR codex_skills_extension') && !l.includes('binary file matches (found'));
+  const tail = lines.slice(-3).join(' | ');
+  return (tail || fallback).slice(0, 280);
+}
+
+function runCliWithStdin(exe, args, stdinText, removeEnv = []) {
   return new Promise((resolve) => {
     const env = { ...process.env };
     for (const k of removeEnv) delete env[k];
     const child = spawn(exe, args, {
+      cwd: tmpdir(),
       env,
       windowsHide: true,
       shell: exe.toLowerCase().endsWith('.cmd'),
@@ -19,27 +31,18 @@ function runCliWithStdin(exe, args, stdinText, removeEnv = [], timeoutMs = 12000
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        try { child.kill(); } catch {}
-        resolve({ ok: false, stdout, stderr: stderr || 'Timeout ejecutando CLI' });
-      }
-    }, timeoutMs);
 
     child.stdout?.on('data', (d) => { stdout += d.toString(); });
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
     child.on('error', (err) => {
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
         resolve({ ok: false, stdout, stderr: err?.message || String(err) });
       }
     });
     child.on('close', (code) => {
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
         resolve({ ok: code === 0, stdout, stderr });
       }
     });
@@ -266,11 +269,15 @@ export function agentAuthBridge() {
           }
 
           if (req.url === '/prompt' && req.method === 'POST') {
+            req.setTimeout?.(0);
+            res.setTimeout?.(0);
             const body = await readBody(req);
             const provider = String(body.provider || '');
             const prompt = String(body.prompt || '');
             const systemInstruction = String(body.systemPrompt || body.systemInstruction || '');
             const model = String(body.model || '');
+            const permRaw = String(body.permissionLevel || 'studio').trim().toLowerCase();
+            const isFullPerm = permRaw === 'full' || permRaw === '3' || permRaw === '#3';
             const fullPrompt = systemInstruction ? `${systemInstruction}\n\n---\n\n${prompt}` : prompt;
             const home = homedir();
             const appdata = process.env.APPDATA || home;
@@ -282,16 +289,24 @@ export function agentAuthBridge() {
                 join(appdata, 'npm', 'claude.cmd'),
               ]);
               if (!exe) throw new Error('Claude Code CLI no encontrado.');
-              const args = [
-                '-p',
-                '--output-format', 'text',
-                '--strict-mcp-config',
-                '--mcp-config', '{"mcpServers":{}}',
-                '--tools', '',
-              ];
+              const args = isFullPerm
+                ? [
+                    '-p',
+                    '--output-format', 'text',
+                    '--no-session-persistence',
+                    '--dangerously-skip-permissions',
+                  ]
+                : [
+                    '-p',
+                    '--output-format', 'text',
+                    '--no-session-persistence',
+                    '--strict-mcp-config',
+                    '--mcp-config', '{"mcpServers":{}}',
+                    '--tools', '',
+                  ];
               if (model) args.push('--model', model);
-              const out = await runCliWithStdin(exe, args, fullPrompt, ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'], 120000);
-              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Claude CLI');
+              const out = await runCliWithStdin(exe, args, fullPrompt, ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY']);
+              if (!out.ok && !out.stdout.trim()) throw new Error(sanitizeCliError(out.stderr, 'Error ejecutando Claude CLI'));
               res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
               return;
             }
@@ -306,11 +321,12 @@ export function agentAuthBridge() {
                 'exec',
                 '--skip-git-repo-check',
                 '-c', 'model_reasoning_effort="low"',
+                ...(isFullPerm ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-c', 'mcp_servers={}']),
                 '--output-last-message', outFile,
               ];
               if (model) args.push('--model', model);
               args.push('-');
-              const out = await runCliWithStdin(exe, args, fullPrompt, ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY'], 120000);
+              const out = await runCliWithStdin(exe, args, fullPrompt, ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY']);
               let fileText = '';
               try {
                 if (existsSync(outFile)) {
@@ -319,7 +335,7 @@ export function agentAuthBridge() {
                 }
               } catch {}
               const finalText = fileText.trim() || out.stdout.trim();
-              if (!out.ok && !finalText) throw new Error(out.stderr || 'Error ejecutando Codex CLI');
+              if (!out.ok && !finalText) throw new Error(sanitizeCliError(out.stderr, 'Error ejecutando Codex CLI'));
               res.end(JSON.stringify({ ok: true, text: finalText }));
               return;
             }
@@ -335,14 +351,90 @@ export function agentAuthBridge() {
                     : "Antigravity opera como IDE/MCP conectado (no se encontró CLI headless 'gemini'/'agy' en el PATH). Usa Claude o ChatGPT/Codex en Fénix, o controla Omni-IA desde Antigravity vía MCP."
                 );
               }
-              const args = ['-p'];
+              const args = isFullPerm ? ['-y', '-p'] : ['-p'];
               if (model && exe.toLowerCase().includes('gemini')) args.push('--model', model);
-              const out = await runCliWithStdin(exe, args, fullPrompt, ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 120000);
-              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Gemini/Antigravity CLI');
+              const out = await runCliWithStdin(exe, args, fullPrompt, ['GEMINI_API_KEY', 'GOOGLE_API_KEY']);
+              if (!out.ok && !out.stdout.trim()) throw new Error(sanitizeCliError(out.stderr, 'Error ejecutando Gemini/Antigravity CLI'));
               res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
               return;
             }
             throw new Error(`Proveedor CLI no soportado: ${provider}`);
+          }
+
+          if (req.url === '/local-proxy' && req.method === 'POST') {
+            const body = await readBody(req);
+            const targetUrl = String(body.url || '');
+            if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(targetUrl)) {
+              throw new Error('local-proxy solo acepta URLs locales (127.0.0.1 / localhost).');
+            }
+            const method = String(body.method || 'GET').toUpperCase();
+            const reqHeaders = { ...(body.headers || {}) };
+            const isBinary = Boolean(body.isBinary);
+            let reqBody = undefined;
+            if (body.body !== undefined && body.body !== null && method !== 'GET' && method !== 'HEAD') {
+              reqBody = typeof body.body === 'string' ? body.body : JSON.stringify(body.body);
+              if (!reqHeaders['Content-Type'] && !reqHeaders['content-type']) {
+                reqHeaders['Content-Type'] = 'application/json';
+              }
+            }
+            const upstream = await fetch(targetUrl, { method, headers: reqHeaders, body: reqBody });
+            if (isBinary) {
+              const ab = await upstream.arrayBuffer();
+              const b64 = Buffer.from(ab).toString('base64');
+              res.end(JSON.stringify({ ok: upstream.ok, status: upstream.status, base64: b64 }));
+              return;
+            }
+            const txt = await upstream.text();
+            res.end(JSON.stringify({ ok: upstream.ok, status: upstream.status, text: txt }));
+            return;
+          }
+
+          if (req.url === '/comfy/launch' && req.method === 'POST') {
+            const body = await readBody(req);
+            const rawPath = String(body.comfyuiPath || '').trim();
+            const candidates = [
+              rawPath,
+              rawPath ? join(rawPath, 'OMNI-IA_START.bat') : '',
+              rawPath ? join(rawPath, 'run_nvidia_gpu.bat') : '',
+              rawPath ? join(rawPath, 'run_cpu.bat') : '',
+              'G:\\apps\\all_comfyui_installer\\ComfyUI\\run_nvidia_gpu.bat',
+              'G:\\apps\\all_comfyui_installer\\OMNI-IA_START.bat',
+            ].filter(Boolean);
+            const targetBat = candidates.find((p) => existsSync(p) && /\.(bat|cmd|exe)$/i.test(p));
+            if (!targetBat) {
+              throw new Error(
+                rawPath
+                  ? `No se encontró un script ejecutable (.bat/.cmd/.exe) en "${rawPath}". Configura la ruta de ComfyUI en Ajustes.`
+                  : 'Configura la ruta de ComfyUI (carpeta o .bat) en Ajustes antes de iniciarlo desde la Web.'
+              );
+            }
+            const cwd = targetBat.replace(/[\\/][^\\/]+$/, '');
+            const child = spawn('cmd.exe', ['/C', 'start', '""', '/D', cwd, targetBat], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: false,
+            });
+            child.unref();
+            res.end(JSON.stringify({ ok: true, launched: targetBat, message: `ComfyUI iniciado desde: ${targetBat}` }));
+            return;
+          }
+
+          if (req.url === '/comfy/stop' && req.method === 'POST') {
+            await new Promise((resolve) => {
+              const killer = spawn(
+                'powershell.exe',
+                [
+                  '-NoProfile',
+                  '-Command',
+                  'Get-NetTCPConnection -LocalPort 8188 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }'
+                ],
+                { stdio: 'ignore', windowsHide: true }
+              );
+              killer.on('close', () => resolve(null));
+              killer.on('error', () => resolve(null));
+            });
+            res.end(JSON.stringify({ ok: true, message: 'Proceso de ComfyUI en puerto 8188 detenido.' }));
+            return;
           }
 
           next();
