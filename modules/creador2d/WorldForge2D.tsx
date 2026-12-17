@@ -299,9 +299,10 @@ async function arrancarBackend(): Promise<string | null> {
 const OfflineNotice: React.FC<{ onRetry: () => void; detail: unknown }> = ({ onRetry, detail }) => {
   const [arrancando, setArrancando] = React.useState(false);
   const [fallo, setFallo] = React.useState<string | null>(null);
-  const hayTauri = Boolean(
-    (window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke,
-  );
+  const esWeb = Boolean((window as any).__OMNI_IS_WEB__);
+  const hayTauri =
+    !esWeb &&
+    Boolean((window as any).__TAURI__?.invoke || (window as any).__TAURI_INTERNALS__?.invoke);
 
   /**
    * Arranque automatico al entrar en el modulo.

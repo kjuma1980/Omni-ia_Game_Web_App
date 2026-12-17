@@ -25,6 +25,11 @@ export default defineConfig(async () => {
           changeOrigin: true,
           secure: false,
           rewrite: (path) => path.replace(/^\/api\/nvidia/, '')
+        },
+        '/api': {
+          target: 'https://fenixdev.cloud',
+          changeOrigin: true,
+          secure: true
         }
       },
       watch: {

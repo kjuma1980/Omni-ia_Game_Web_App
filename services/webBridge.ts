@@ -25,7 +25,14 @@ let webComfyLogsBuffer: string[] = [
  */
 export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any> => {
   // Evitar spammear la consola con comandos de sondeo constante (polling)
-  if (cmd !== 'get_comfyui_logs' && cmd !== 'check_service_status') {
+  const isSilentPoll =
+    cmd === 'get_comfyui_logs' ||
+    cmd === 'check_service_status' ||
+    cmd === 'engine_sync_status' ||
+    cmd === 'engine_sync_poll_jobs' ||
+    cmd === 'get_license_info' ||
+    (cmd === 'proxy_request' && typeof args?.url === 'string' && args.url.includes('127.0.0.1:4315/app/poll'));
+  if (!isSilentPoll) {
     // Log de consola sanitizado para visibilidad del usuario sin exponer tokens de licencias
     const sanitized = { ...args };
     if (sanitized.licenseKey) sanitized.licenseKey = '***LICENCIA_PROTEGIDA***';
@@ -134,7 +141,7 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
           try {
             const clean = base.replace(/\/$/, '');
             const controller = new AbortController();
-            const t = setTimeout(() => controller.abort(), 1500);
+            const t = setTimeout(() => controller.abort(), 8000);
             await fetch(`${clean}/api/tags`, { method: 'GET', mode: 'no-cors', signal: controller.signal });
             clearTimeout(t);
             return true;
@@ -233,6 +240,9 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
             }
             return await res.text();
           } catch (e: any) {
+            if (url.includes('11434')) {
+              throw new Error("CORS bloqueado por Ollama (11434): Configura OLLAMA_ORIGINS=* y reinicia Ollama.");
+            }
             throw new Error("CORS bloqueado por ComfyUI: Reinicia ComfyUI en tu PC cerrando la consola actual y abriendo el archivo OMNI-IA_START.bat actualizado para activar --enable-cors-header *.");
           }
         }
@@ -393,6 +403,124 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
     case 'open_addons_folder':
     case 'install_engine_plugin':
       return { ok: false, webFallback: true, message: 'Sincronización en vivo con motores disponible en Omni-IA Game Desktop.' };
+
+    case 'save_image': {
+      const dataUrl = args?.b64Data || args?.imageData || '';
+      const filename = args?.filename || args?.defaultPath || `omni_asset_${Date.now()}.png`;
+      if (!dataUrl || typeof document === 'undefined') return null;
+      const a = document.createElement('a');
+      a.href = dataUrl.startsWith('data:') || dataUrl.startsWith('blob:') || dataUrl.startsWith('http')
+        ? dataUrl
+        : `data:image/png;base64,${dataUrl}`;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return `Imagen descargada: ${filename}`;
+    }
+
+    case 'save_audio_file': {
+      const dataUrl = args?.b64Data || '';
+      const format = args?.format || 'wav';
+      const filename = args?.filename || `omni_audio_${Date.now()}.${format}`;
+      if (!dataUrl || typeof document === 'undefined') return null;
+      const a = document.createElement('a');
+      a.href = dataUrl.startsWith('data:') || dataUrl.startsWith('blob:') || dataUrl.startsWith('http')
+        ? dataUrl
+        : `data:audio/${format};base64,${dataUrl}`;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return `Audio descargado: ${filename}`;
+    }
+
+    case 'save_3d_file': {
+      const dataUrl = args?.b64Data || '';
+      const format = args?.format || 'glb';
+      const filename = args?.filename || `omni_3d_${Date.now()}.${format}`;
+      if (!dataUrl || typeof document === 'undefined') return null;
+      const a = document.createElement('a');
+      a.href = dataUrl.startsWith('data:') || dataUrl.startsWith('blob:') || dataUrl.startsWith('http')
+        ? dataUrl
+        : `data:application/octet-stream;base64,${dataUrl}`;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return `Modelo 3D descargado: ${filename}`;
+    }
+
+    case 'save_text_file': {
+      const content = args?.content ?? '';
+      const filename = args?.filename || `omni_script_${Date.now()}.${args?.extension || 'txt'}`;
+      if (typeof document === 'undefined') return null;
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return `Archivo descargado: ${filename}`;
+    }
+
+    case 'upload_image_to_comfyui': {
+      const baseUrl = String(args?.baseUrl || 'http://127.0.0.1:8188').replace(/\/+$/, '');
+      const b64Data = String(args?.b64Data || '');
+      if (!b64Data) throw new Error('No hay imagen para subir a ComfyUI.');
+      const pureB64 = b64Data.includes(',') ? b64Data.split(',')[1] : b64Data;
+      const mimeMatch = b64Data.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+      const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+      const byteStr = atob(pureB64);
+      const bytes = new Uint8Array(byteStr.length);
+      for (let i = 0; i < byteStr.length; i++) bytes[i] = byteStr.charCodeAt(i);
+      const blob = new Blob([bytes], { type: mime });
+      const formData = new FormData();
+      formData.append('image', blob, `omni_ref_${Date.now()}.${ext}`);
+      formData.append('overwrite', 'true');
+
+      const tryUpload = async (targetBase: string) => {
+        const res = await fetch(`${targetBase}/upload/image`, { method: 'POST', body: formData });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.text();
+      };
+      try {
+        return await tryUpload(baseUrl);
+      } catch {
+        const altBase = baseUrl.includes('localhost')
+          ? baseUrl.replace('localhost', '127.0.0.1')
+          : baseUrl.replace('127.0.0.1', 'localhost');
+        return await tryUpload(altBase);
+      }
+    }
+
+    case 'resolve_asset_image':
+      return args?.url || args?.path || args?.assetUrl || '';
+
+    case 'remove_background_and_defringe':
+    case 'extract_gif_frames':
+      throw new Error('Esta función nativa de procesamiento en Rust solo está disponible en Omni-IA Game Desktop.');
+
+    case 'download_and_run_installer': {
+      const url = args?.url || 'https://fenixdev.cloud/downloads/';
+      if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer');
+      return 'Descarga abierta en el navegador';
+    }
+
+    case 'download_comfy_model':
+    case 'download_default_gguf_model':
+    case 'launch_piper_tts':
+    case 'start_llama_server':
+    case 'stop_llama_server':
+      return false;
+
+    case 'get_default_models_dir':
+    case 'select_gguf_file':
+      return null;
 
     default:
       return null;
