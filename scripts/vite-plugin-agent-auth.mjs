@@ -324,14 +324,21 @@ export function agentAuthBridge() {
               return;
             }
             if (provider.includes('gemini') || provider.includes('antigravity')) {
-              const exe = findExecutable(['gemini.exe', 'gemini.cmd', 'gemini'], [
-                join(appdata, 'npm', 'gemini.cmd'),
-              ]);
-              if (!exe) throw new Error('Gemini CLI no encontrado.');
-              const args = ['-p', fullPrompt];
-              if (model) args.push('-m', model);
-              const out = await runCliWithStdin(exe, args, '', ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 120000);
-              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Gemini CLI');
+              const isGemini = provider === 'gemini-cli';
+              const exe = isGemini
+                ? findExecutable(['gemini.exe', 'gemini.cmd', 'gemini'], [join(appdata, 'npm', 'gemini.cmd')])
+                : findExecutable(['gemini.exe', 'gemini.cmd', 'gemini', 'agy.exe', 'agy.cmd', 'agy'], [join(appdata, 'npm', 'gemini.cmd')]);
+              if (!exe) {
+                throw new Error(
+                  isGemini
+                    ? 'Gemini CLI no está instalado en este equipo (npm install -g @google/gemini-cli).'
+                    : "Antigravity opera como IDE/MCP conectado (no se encontró CLI headless 'gemini'/'agy' en el PATH). Usa Claude o ChatGPT/Codex en Fénix, o controla Omni-IA desde Antigravity vía MCP."
+                );
+              }
+              const args = ['-p'];
+              if (model && exe.toLowerCase().includes('gemini')) args.push('--model', model);
+              const out = await runCliWithStdin(exe, args, fullPrompt, ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 120000);
+              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Gemini/Antigravity CLI');
               res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
               return;
             }
