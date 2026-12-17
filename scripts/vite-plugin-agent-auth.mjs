@@ -1,0 +1,282 @@
+import { execFile, spawn } from 'child_process';
+import { existsSync, readFileSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
+
+function findExecutable(names, extraPaths = []) {
+  const pathDirs = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
+  for (const p of extraPaths) {
+    if (p && existsSync(p)) return p;
+  }
+  for (const dir of pathDirs) {
+    for (const n of names) {
+      const candidate = join(dir, n);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return '';
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!existsSync(filePath)) return null;
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function hasMcpEntry(filePath, key, entryName) {
+  const data = readJsonSafe(filePath);
+  return Boolean(data && data[key] && data[key][entryName]);
+}
+
+function readCodexCachedModels(home) {
+  const cache = readJsonSafe(join(home, '.codex', 'models_cache.json'));
+  if (!cache || !Array.isArray(cache.models)) return [];
+  return cache.models
+    .filter((m) => m && typeof m.slug === 'string' && m.visibility !== 'hidden')
+    .map((m) => m.slug);
+}
+
+async function runCliCapture(exe, args, removeEnv = [], timeoutMs = 15000) {
+  const env = { ...process.env };
+  for (const k of removeEnv) delete env[k];
+  try {
+    const { stdout, stderr } = await execFileAsync(exe, args, {
+      env,
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      shell: exe.toLowerCase().endsWith('.cmd'),
+    });
+    return { ok: true, stdout: String(stdout || ''), stderr: String(stderr || '') };
+  } catch (e) {
+    return {
+      ok: false,
+      stdout: String(e?.stdout || ''),
+      stderr: String(e?.stderr || e?.message || ''),
+    };
+  }
+}
+
+async function detectAllAgentsAuth() {
+  const home = homedir();
+  const appdata = process.env.APPDATA || home;
+  const localappdata = process.env.LOCALAPPDATA || home;
+
+  // 1. Claude Code CLI
+  const claudeExe = findExecutable(['claude.exe', 'claude.cmd', 'claude'], [
+    join(home, '.local', 'bin', 'claude.exe'),
+    join(appdata, 'npm', 'claude.cmd'),
+  ]);
+  let claudeLogged = false;
+  let claudeLabel = '';
+  if (claudeExe) {
+    const res = await runCliCapture(claudeExe, ['auth', 'status'], ['ANTHROPIC_API_KEY']);
+    const txt = res.stdout.trim();
+    try {
+      const j = JSON.parse(txt);
+      claudeLogged = Boolean(j.loggedIn);
+      if (claudeLogged) {
+        claudeLabel = j.email && j.subscriptionType
+          ? `${j.email} (${j.subscriptionType})`
+          : j.email || 'claude.ai OAuth';
+      }
+    } catch {
+      if (txt.toLowerCase().includes('logged')) {
+        claudeLogged = true;
+        claudeLabel = 'claude.ai OAuth';
+      }
+    }
+  }
+  const claudeMcp =
+    hasMcpEntry(join(home, '.claude.json'), 'mcpServers', 'omni-ia-game') ||
+    hasMcpEntry(join(appdata, 'Claude', 'claude_desktop_config.json'), 'mcpServers', 'omni-ia-game');
+
+  // 2. ChatGPT / OpenAI Codex CLI
+  const codexExe = findExecutable(['codex.exe', 'codex.cmd', 'codex'], [
+    join(localappdata, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
+    join(appdata, 'npm', 'codex.cmd'),
+  ]);
+  let codexLogged = false;
+  let codexLabel = '';
+  if (codexExe) {
+    const res = await runCliCapture(codexExe, ['login', 'status'], ['OPENAI_API_KEY', 'CODEX_API_KEY']);
+    const txt = `${res.stdout} ${res.stderr}`.trim();
+    if (txt.toLowerCase().includes('logged in')) {
+      codexLogged = true;
+      codexLabel = txt.split(/\r?\n/)[0].trim() || 'ChatGPT OAuth';
+    }
+  }
+  if (!codexLogged && existsSync(join(home, '.codex', 'auth.json'))) {
+    codexLogged = true;
+    codexLabel = 'ChatGPT OAuth (.codex/auth.json)';
+  }
+  let codexMcp = false;
+  try {
+    const toml = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+    codexMcp = toml.includes('omni-ia-game');
+  } catch {}
+
+  // 3. Antigravity / Gemini CLI
+  const agyExe = findExecutable(['agy.exe', 'agy.cmd', 'agy', 'gemini.exe', 'gemini.cmd', 'gemini']);
+  const agConfig = join(home, '.gemini', 'antigravity', 'mcp_config.json');
+  const agUserMcp = join(appdata, 'Antigravity', 'User', 'mcp.json');
+  const agInstalled = Boolean(agyExe) || existsSync(agConfig) || existsSync(agUserMcp);
+  const agOauth = existsSync(join(home, '.gemini', 'oauth_creds.json')) || existsSync(agConfig);
+  const agMcp =
+    hasMcpEntry(agConfig, 'mcpServers', 'omni-ia-game') ||
+    hasMcpEntry(agUserMcp, 'servers', 'omni-ia-game');
+
+  return {
+    claude: {
+      installed: Boolean(claudeExe),
+      executable: claudeExe,
+      logged_in: claudeLogged,
+      account_label: claudeLabel,
+      mcp_connected: claudeMcp,
+      models: ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-sonnet-4-5'],
+    },
+    codex: {
+      installed: Boolean(codexExe),
+      executable: codexExe,
+      logged_in: codexLogged,
+      account_label: codexLabel,
+      mcp_connected: codexMcp,
+      models: readCodexCachedModels(home),
+    },
+    antigravity: {
+      installed: agInstalled,
+      executable: agyExe || agConfig,
+      logged_in: agOauth,
+      account_label: agMcp ? 'Antigravity IDE + MCP' : agOauth ? 'Antigravity / Gemini OAuth' : '',
+      mcp_connected: agMcp,
+      models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+    },
+  };
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; });
+    req.on('end', () => {
+      try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); }
+    });
+  });
+}
+
+export function agentAuthBridge() {
+  return {
+    name: 'omni-agent-auth-bridge',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__agent-auth', async (req, res, next) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        try {
+          if (req.url === '/status' && req.method === 'GET') {
+            const status = await detectAllAgentsAuth();
+            res.end(JSON.stringify(status));
+            return;
+          }
+
+          if (req.url === '/login' && req.method === 'POST') {
+            const body = await readBody(req);
+            const provider = String(body.provider || '');
+            const home = homedir();
+            const appdata = process.env.APPDATA || home;
+            const localappdata = process.env.LOCALAPPDATA || home;
+
+            if (provider.includes('claude')) {
+              const exe = findExecutable(['claude.exe', 'claude.cmd', 'claude'], [
+                join(home, '.local', 'bin', 'claude.exe'),
+                join(appdata, 'npm', 'claude.cmd'),
+              ]);
+              if (!exe) throw new Error('Claude Code CLI no encontrado en este equipo.');
+              spawn(exe, ['auth', 'login'], { detached: true, stdio: 'ignore', shell: exe.endsWith('.cmd') }).unref();
+              res.end(JSON.stringify({ ok: true, message: 'Abriendo inicio de sesión de Claude Code en tu navegador...' }));
+              return;
+            }
+            if (provider.includes('codex') || provider.includes('openai')) {
+              const exe = findExecutable(['codex.exe', 'codex.cmd', 'codex'], [
+                join(localappdata, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
+                join(appdata, 'npm', 'codex.cmd'),
+              ]);
+              if (!exe) throw new Error('Codex CLI no encontrado en este equipo.');
+              spawn(exe, ['login'], { detached: true, stdio: 'ignore', shell: exe.endsWith('.cmd') }).unref();
+              res.end(JSON.stringify({ ok: true, message: 'Abriendo inicio de sesión de ChatGPT / Codex en tu navegador...' }));
+              return;
+            }
+            if (provider.includes('gemini') || provider.includes('antigravity')) {
+              const exe = findExecutable(['gemini.exe', 'gemini.cmd', 'gemini', 'agy.exe', 'agy.cmd', 'agy']);
+              if (!exe) throw new Error('Gemini / Antigravity CLI no encontrado en este equipo.');
+              spawn(exe, [], { detached: true, stdio: 'ignore', shell: exe.endsWith('.cmd') }).unref();
+              res.end(JSON.stringify({ ok: true, message: 'Abriendo Gemini / Antigravity CLI...' }));
+              return;
+            }
+            throw new Error(`Proveedor no soportado: ${provider}`);
+          }
+
+          if (req.url === '/prompt' && req.method === 'POST') {
+            const body = await readBody(req);
+            const provider = String(body.provider || '');
+            const prompt = String(body.prompt || '');
+            const systemInstruction = String(body.systemInstruction || '');
+            const model = String(body.model || '');
+            const fullPrompt = systemInstruction ? `${systemInstruction}\n\n${prompt}` : prompt;
+            const home = homedir();
+            const appdata = process.env.APPDATA || home;
+            const localappdata = process.env.LOCALAPPDATA || home;
+
+            if (provider.includes('claude')) {
+              const exe = findExecutable(['claude.exe', 'claude.cmd', 'claude'], [
+                join(home, '.local', 'bin', 'claude.exe'),
+                join(appdata, 'npm', 'claude.cmd'),
+              ]);
+              if (!exe) throw new Error('Claude Code CLI no encontrado.');
+              const args = ['-p', fullPrompt];
+              if (model) args.push('--model', model);
+              const out = await runCliCapture(exe, args, ['ANTHROPIC_API_KEY'], 120000);
+              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Claude CLI');
+              res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
+              return;
+            }
+            if (provider.includes('codex') || provider.includes('openai')) {
+              const exe = findExecutable(['codex.exe', 'codex.cmd', 'codex'], [
+                join(localappdata, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
+                join(appdata, 'npm', 'codex.cmd'),
+              ]);
+              if (!exe) throw new Error('Codex CLI no encontrado.');
+              const args = ['exec', '--skip-git-repo-check', fullPrompt];
+              if (model) args.push('-m', model);
+              const out = await runCliCapture(exe, args, ['OPENAI_API_KEY', 'CODEX_API_KEY'], 120000);
+              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Codex CLI');
+              res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
+              return;
+            }
+            if (provider.includes('gemini') || provider.includes('antigravity')) {
+              const exe = findExecutable(['gemini.exe', 'gemini.cmd', 'gemini']);
+              if (!exe) throw new Error('Gemini CLI no encontrado.');
+              const args = ['-p', fullPrompt];
+              if (model) args.push('-m', model);
+              const out = await runCliCapture(exe, args, ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 120000);
+              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Gemini CLI');
+              res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
+              return;
+            }
+            throw new Error(`Proveedor CLI no soportado: ${provider}`);
+          }
+
+          next();
+        } catch (err) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+        }
+      });
+    },
+  };
+}

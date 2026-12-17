@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react';
 import { creador2dBackend } from './scripts/vite-plugin-creador2d.mjs';
 
 import { workflowIndex } from './scripts/vite-plugin-workflow-index.mjs';
+import { agentAuthBridge } from './scripts/vite-plugin-agent-auth.mjs';
 
 export default defineConfig(async () => {
   return {
@@ -11,7 +12,7 @@ export default defineConfig(async () => {
     // El backend del Creador 2D se levanta junto al servidor de desarrollo.
     // Antes habia que arrancarlo a mano en otra ventana, y cuando ese proceso
     // moria el editor de mundos fallaba con ERR_CONNECTION_REFUSED.
-    plugins: [react(), creador2dBackend({ raiz: __dirname }), workflowIndex({ raiz: __dirname })],
+    plugins: [react(), creador2dBackend({ raiz: __dirname }), workflowIndex({ raiz: __dirname }), agentAuthBridge()],
     // Prevent vite from obscuring rust errors
     clearScreen: false,
     // Tauri expects a fixed port, fail if that port is not available

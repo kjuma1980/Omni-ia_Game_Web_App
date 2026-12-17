@@ -380,17 +380,89 @@ export const webBridgeInvoke = async (cmd: string, args: any = {}): Promise<any>
     case 'check_llama_server_status':
       return false;
 
-    case 'detect_agent_auth_status':
+    case 'detect_agent_auth_status': {
+      const endpoints = ['/__agent-auth/status', 'http://127.0.0.1:4315/agent-auth/status'];
+      for (const ep of endpoints) {
+        try {
+          if (ep.startsWith('/') && typeof window !== 'undefined' && !['127.0.0.1', 'localhost'].includes(window.location.hostname)) {
+            continue;
+          }
+          const controller = new AbortController();
+          const t = setTimeout(() => controller.abort(), 4000);
+          const res = await fetch(ep, { method: 'GET', signal: controller.signal });
+          clearTimeout(t);
+          if (res.ok) {
+            const data = await res.json();
+            if (data && (data.claude || data.codex || data.antigravity)) {
+              return data;
+            }
+          }
+        } catch {}
+      }
       return {
-        claude: { installed: false, logged_in: false, models: [] },
-        codex: { installed: false, logged_in: false, models: [] },
-        gemini: { installed: false, logged_in: false, models: [] },
+        claude: { installed: false, executable: '', logged_in: false, account_label: '', mcp_connected: false, models: [] },
+        codex: { installed: false, executable: '', logged_in: false, account_label: '', mcp_connected: false, models: [] },
+        antigravity: { installed: false, executable: '', logged_in: false, account_label: '', mcp_connected: false, models: [] },
       };
+    }
 
-    case 'login_agent_cli':
+    case 'login_agent_cli': {
+      const endpoints = ['/__agent-auth/login', 'http://127.0.0.1:4315/agent-auth/login'];
+      for (const ep of endpoints) {
+        try {
+          if (ep.startsWith('/') && typeof window !== 'undefined' && !['127.0.0.1', 'localhost'].includes(window.location.hostname)) {
+            continue;
+          }
+          const res = await fetch(ep, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(args || {}),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+          return data?.message || 'Iniciando sesión...';
+        } catch (e: any) {
+          if (ep === endpoints[endpoints.length - 1]) {
+            throw new Error(e?.message || 'El modo Login Auth / CLI local requiere Omni-IA Game Desktop o el puente local en 127.0.0.1.');
+          }
+        }
+      }
+      throw new Error('El modo Login Auth / CLI local requiere Omni-IA Game Desktop.');
+    }
+
+    case 'run_agent_cli_prompt': {
+      const endpoints = ['/__agent-auth/prompt', 'http://127.0.0.1:4315/agent-auth/prompt'];
+      let lastErr = '';
+      for (const ep of endpoints) {
+        try {
+          if (ep.startsWith('/') && typeof window !== 'undefined' && !['127.0.0.1', 'localhost'].includes(window.location.hostname)) {
+            continue;
+          }
+          const res = await fetch(ep, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(args || {}),
+          });
+          if (res.status === 404) continue;
+          const data = await res.json();
+          if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+          return data?.text ?? '';
+        } catch (e: any) {
+          lastErr = e?.message || String(e);
+          if (ep === '/__agent-auth/prompt' && lastErr && !lastErr.includes('Failed to fetch') && !lastErr.includes('Unexpected token')) {
+            throw new Error(lastErr);
+          }
+        }
+      }
+      throw new Error(
+        lastErr && !lastErr.includes('Ruta desconocida')
+          ? lastErr
+          : 'La ejecución por CLI local (Login Auth) en Web Dev requiere reiniciar `npm run dev` en Omni-ia_Game_Web_App, o usar Ollama / API Key.'
+      );
+    }
+
     case 'connect_agent_mcp':
-    case 'run_agent_cli_prompt':
-      throw new Error('El modo Login Auth / CLI local solo está disponible en Omni-IA Game Desktop. En la Web App usa API Key, Ollama local o ComfyUI local.');
+      throw new Error('La configuración automática de archivos MCP locales solo está disponible en Omni-IA Game Desktop.');
 
     case 'engine_sync_status':
       return { server_running: false, port: 4320, connected_engines: [], latest_seq: 0 };
