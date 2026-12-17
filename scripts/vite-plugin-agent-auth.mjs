@@ -1,10 +1,54 @@
 import { execFile, spawn } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
-import { homedir } from 'os';
+import { existsSync, readFileSync, unlinkSync } from 'fs';
+import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
+
+function runCliWithStdin(exe, args, stdinText, removeEnv = [], timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    const env = { ...process.env };
+    for (const k of removeEnv) delete env[k];
+    const child = spawn(exe, args, {
+      env,
+      windowsHide: true,
+      shell: exe.toLowerCase().endsWith('.cmd'),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { child.kill(); } catch {}
+        resolve({ ok: false, stdout, stderr: stderr || 'Timeout ejecutando CLI' });
+      }
+    }, timeoutMs);
+
+    child.stdout?.on('data', (d) => { stdout += d.toString(); });
+    child.stderr?.on('data', (d) => { stderr += d.toString(); });
+    child.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, stdout, stderr: err?.message || String(err) });
+      }
+    });
+    child.on('close', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: code === 0, stdout, stderr });
+      }
+    });
+    try {
+      if (stdinText) child.stdin.write(stdinText);
+      child.stdin.end();
+    } catch {}
+  });
+}
 
 function findExecutable(names, extraPaths = []) {
   const pathDirs = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
@@ -225,9 +269,9 @@ export function agentAuthBridge() {
             const body = await readBody(req);
             const provider = String(body.provider || '');
             const prompt = String(body.prompt || '');
-            const systemInstruction = String(body.systemInstruction || '');
+            const systemInstruction = String(body.systemPrompt || body.systemInstruction || '');
             const model = String(body.model || '');
-            const fullPrompt = systemInstruction ? `${systemInstruction}\n\n${prompt}` : prompt;
+            const fullPrompt = systemInstruction ? `${systemInstruction}\n\n---\n\n${prompt}` : prompt;
             const home = homedir();
             const appdata = process.env.APPDATA || home;
             const localappdata = process.env.LOCALAPPDATA || home;
@@ -238,9 +282,15 @@ export function agentAuthBridge() {
                 join(appdata, 'npm', 'claude.cmd'),
               ]);
               if (!exe) throw new Error('Claude Code CLI no encontrado.');
-              const args = ['-p', fullPrompt];
+              const args = [
+                '-p',
+                '--output-format', 'text',
+                '--strict-mcp-config',
+                '--mcp-config', '{"mcpServers":{}}',
+                '--tools', '',
+              ];
               if (model) args.push('--model', model);
-              const out = await runCliCapture(exe, args, ['ANTHROPIC_API_KEY'], 120000);
+              const out = await runCliWithStdin(exe, args, fullPrompt, ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'], 120000);
               if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Claude CLI');
               res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
               return;
@@ -251,19 +301,36 @@ export function agentAuthBridge() {
                 join(appdata, 'npm', 'codex.cmd'),
               ]);
               if (!exe) throw new Error('Codex CLI no encontrado.');
-              const args = ['exec', '--skip-git-repo-check', fullPrompt];
-              if (model) args.push('-m', model);
-              const out = await runCliCapture(exe, args, ['OPENAI_API_KEY', 'CODEX_API_KEY'], 120000);
-              if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Codex CLI');
-              res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
+              const outFile = join(tmpdir(), `omni_web_codex_${Date.now()}.txt`);
+              const args = [
+                'exec',
+                '--skip-git-repo-check',
+                '-c', 'model_reasoning_effort="low"',
+                '--output-last-message', outFile,
+              ];
+              if (model) args.push('--model', model);
+              args.push('-');
+              const out = await runCliWithStdin(exe, args, fullPrompt, ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY'], 120000);
+              let fileText = '';
+              try {
+                if (existsSync(outFile)) {
+                  fileText = readFileSync(outFile, 'utf8');
+                  unlinkSync(outFile);
+                }
+              } catch {}
+              const finalText = fileText.trim() || out.stdout.trim();
+              if (!out.ok && !finalText) throw new Error(out.stderr || 'Error ejecutando Codex CLI');
+              res.end(JSON.stringify({ ok: true, text: finalText }));
               return;
             }
             if (provider.includes('gemini') || provider.includes('antigravity')) {
-              const exe = findExecutable(['gemini.exe', 'gemini.cmd', 'gemini']);
+              const exe = findExecutable(['gemini.exe', 'gemini.cmd', 'gemini'], [
+                join(appdata, 'npm', 'gemini.cmd'),
+              ]);
               if (!exe) throw new Error('Gemini CLI no encontrado.');
               const args = ['-p', fullPrompt];
               if (model) args.push('-m', model);
-              const out = await runCliCapture(exe, args, ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 120000);
+              const out = await runCliWithStdin(exe, args, '', ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 120000);
               if (!out.ok && !out.stdout.trim()) throw new Error(out.stderr || 'Error ejecutando Gemini CLI');
               res.end(JSON.stringify({ ok: true, text: out.stdout.trim() }));
               return;
